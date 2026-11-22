@@ -247,6 +247,7 @@ abc_audio:
   soundfont: /path/to/GeneralUser.sf2    # for fluidsynth (default: common system paths)
   base_url: https://example.com/my-book/ # make links absolute
   numbering: true            # name files by chapter and track: 05-02-first-tangos-melody.mp3
+  folder: score-audio         # folder for the audio next to the EPUB (default: audio)
 ```
 
 On the command line: `--abc-audio midi,mp3` (or `none`) and `--abc-synth musescore`.
@@ -259,6 +260,15 @@ On the command line: `--abc-audio midi,mp3` (or `none`) and `--abc-synth musesco
 | `timidity`   | MIDI → MP3/AAC | `timidity` and `ffmpeg` |
 | `fluidsynth` | MIDI → MP3/AAC | `fluidsynth`, `ffmpeg` and a General MIDI SoundFont |
 | `command`    | MIDI → MP3/AAC | any program; `{input}` is the MIDI file and `{output}` the file to write |
+
+To ship files the book links to itself, such as recordings in an `audio/` folder, list them under `copy_files` in `book.yaml`. They are copied next to the EPUB and into the HTML edition at the same relative paths, so links like `audio/demo.wav` resolve. Use `abc_audio.folder` to keep the generated score audio apart from them:
+
+```yaml
+copy_files: [audio]
+abc_audio:
+  formats: [midi, mp3]
+  folder: score-audio
+```
 
 With `auto`, a missing MIDI renderer leaves out the links, and a missing synthesizer keeps only the MIDI files, each with a warning. Explicitly chosen tools that are missing fail the build.
 

@@ -118,6 +118,27 @@ class BookBuilder:
                     prefixes[text] = f"{chapter:02d}-{track:02d}"
         return prefixes
 
+    def _copy_files(self, dest_dir: str):
+        """Copies the book's `copy_files` (folders or files, relative to the book)
+        into dest_dir at the same relative paths, so links to them resolve."""
+        audio_folder = os.path.normpath(self.config.abc_audio_folder)
+        for rel in self.config.copy_files:
+            rel = os.path.normpath(rel)
+            if rel.startswith("..") or os.path.isabs(rel):
+                raise BuildError(f"copy_files entry '{rel}' must be inside the book folder")
+            if rel == audio_folder or rel.startswith(audio_folder + os.sep):
+                raise BuildError(f"copy_files entry '{rel}' clashes with abc_audio.folder '{audio_folder}'; "
+                                 "set abc_audio.folder to another name")
+            src = os.path.join(self.config.book_dir, rel)
+            dest = os.path.join(dest_dir, rel)
+            if os.path.isdir(src):
+                shutil.copytree(src, dest, dirs_exist_ok=True)
+            elif os.path.isfile(src):
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                shutil.copy2(src, dest)
+            else:
+                print(f"[LibroMorph] Warning: copy_files entry '{rel}' not found in the book folder")
+
     def _ensure_cover(self) -> str:
         """Ensures a valid cover image exists, auto-generating one if missing."""
         if self.config.cover and os.path.exists(self.config.cover):
@@ -261,6 +282,7 @@ class BookBuilder:
                 plan, abc_texts, prefixes = audio_job
                 try:
                     audio = abc_audio.render_abc_audio(plan, abc_texts, os.path.dirname(epub_out),
+                                                       subdir=self.config.abc_audio_folder,
                                                        prefixes=prefixes)
                 except RenderError as e:
                     raise BuildError(str(e))
@@ -302,6 +324,7 @@ class BookBuilder:
             if res.returncode != 0:
                 raise BuildError(f"Pandoc EPUB generation failed:\n{res.stderr}")
 
+        self._copy_files(os.path.dirname(epub_out))
         return epub_out
 
     def _build_html_website(self, processed_chapters: List[tuple], cover_image: str) -> str:
@@ -432,5 +455,6 @@ class BookBuilder:
         with open(os.path.join(html_out_dir, "index.html"), "w", encoding="utf-8") as f:
             f.write(rendered_index)
 
+        self._copy_files(html_out_dir)
         print(f"[LibroMorph] Generated HTML Website at: {html_out_dir}")
         return html_out_dir

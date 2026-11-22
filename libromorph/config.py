@@ -54,6 +54,8 @@ class BookConfig:
     abc_soundfont: Optional[str] = None
     abc_audio_base_url: str = ""
     abc_audio_numbering: bool = False
+    abc_audio_folder: str = "audio"
+    copy_files: List[str] = field(default_factory=list)
     abc_player: bool = True
     chapters: List[ChapterInfo] = field(default_factory=list)
 
@@ -153,6 +155,13 @@ class BookConfig:
         abc_audio_base_url = str(audio_conf.get("base_url") or "")
         # numbering: prefix audio file names with chapter and track ("05-02-title.mp3")
         abc_audio_numbering = bool(audio_conf.get("numbering", False))
+        # folder: where score audio goes next to the EPUB (default "audio")
+        abc_audio_folder = str(audio_conf.get("folder") or "audio").strip("/") or "audio"
+        # copy_files: book folders/files copied next to the EPUB and into the HTML
+        # edition, so relative links to them (e.g. audio/demo.wav) resolve
+        copy_files = data.get("copy_files") or []
+        if isinstance(copy_files, str):
+            copy_files = [copy_files]
         abc_player = bool(data.get("abc_player", True))
 
         # Discover chapters
@@ -232,6 +241,8 @@ class BookConfig:
             abc_soundfont=abc_soundfont,
             abc_audio_base_url=abc_audio_base_url,
             abc_audio_numbering=abc_audio_numbering,
+            abc_audio_folder=abc_audio_folder,
+            copy_files=[str(p) for p in copy_files],
             abc_player=abc_player,
             chapters=chapters
         )

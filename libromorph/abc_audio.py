@@ -323,6 +323,8 @@ def expand_play_order(abc_text: str) -> str:
 #   tempo=80          numbered counts per minute (required for audio)
 #   play="Map A"      rows to sound, comma separated (default: every row with X, x or o)
 #   repeat=4          cycles of each group (default 4)
+#   sound=claves      General MIDI percussion for every row, or per row:
+#                     sound="Clave=claves, Surdo=low-tom" (default: clap)
 #   count-in=6        counts of woodblock before the claps (default: the second
 #                     half of the cycle, or the whole cycle if it has four counts
 #                     or fewer), so the entry comes on the cycle's first count
@@ -331,6 +333,15 @@ def expand_play_order(abc_text: str) -> str:
 # count named like the first header count, low on the other counts.
 
 GRID_CLAP = 39                                   # General MIDI hand clap
+# Names accepted by sound=, mapped to General MIDI percussion notes
+GRID_SOUNDS = {
+    "clap": 39, "claves": 75, "cowbell": 56, "woodblock": 76, "low-woodblock": 77,
+    "maracas": 70, "cabasa": 69, "tambourine": 54, "side-stick": 37, "bass-drum": 36,
+    "low-tom": 41, "high-tom": 50, "conga": 63, "low-conga": 64, "muted-conga": 62,
+    "bongo": 60, "low-bongo": 61, "timbale": 65, "low-timbale": 66, "agogo": 67,
+    "low-agogo": 68, "triangle": 81, "guiro": 74, "short-guiro": 73, "hi-hat": 42,
+    "pedal-hi-hat": 44, "ride": 51,
+}
 # X and x sit 13 dB apart: MuseScore's clap only changes about 2 dB between ff and mf
 GRID_DYNAMICS = {"X": "!fff!", "x": "!p!", "o": "!pp!"}
 GRID_COUNT_IN = (76, 77)                         # hi / low wood block
@@ -440,6 +451,20 @@ def rhythm_grid_to_abc(text: str, attrs: Dict[str, str]) -> Tuple[Optional[str],
     if not any(groups):
         return None, "no rows with X, x or o to play"
 
+    # sound= picks the percussion: one name for every row, or Row=name pairs
+    sounds, default_sound = {}, GRID_CLAP
+    for item in [x.strip() for x in attrs.get("sound", "").split(",") if x.strip()]:
+        row, _, name = item.rpartition("=")
+        note = GRID_SOUNDS.get(name.strip().lower())
+        if note is None:
+            return None, f"unknown sound {name.strip()!r}; choose from {', '.join(GRID_SOUNDS)}"
+        if row:
+            if row.strip().lower() not in by_label:
+                return None, f"sound= names a row not in the grid: {row.strip()}"
+            sounds[row.strip().lower()] = note
+        else:
+            default_sound = note
+
     cycle = sum(lengths.values())
     first = header[beats[0][0]][0]
 
@@ -457,21 +482,22 @@ def rhythm_grid_to_abc(text: str, attrs: Dict[str, str]) -> Tuple[Optional[str],
     lead_cols = [i for group in beats[len(beats) - lead:] for i in group]
     lead_len = sum(lengths[i] for i in lead_cols)
 
-    def pattern(cells):
-        return " ".join(f"{GRID_DYNAMICS[cells[i]]}{_abc_drum(GRID_CLAP)}{lengths[i]}"
+    def pattern(cells, note):
+        return " ".join(f"{GRID_DYNAMICS[cells[i]]}{_abc_drum(note)}{lengths[i]}"
                         if cells.get(i) in GRID_DYNAMICS else f"z{lengths[i]}" for i in range(len(header)))
 
     rest = f"z{cycle}"
     sections = len(groups) * repeat
     clicks = " ".join(click(i) for i in range(len(header)))
-    voices = [(g, cells) for g, group in enumerate(groups) for _, cells in group]
+    voices = [(g, sounds.get(label.lower(), default_sound), cells)
+              for g, group in enumerate(groups) for label, cells in group]
     title = attrs.get("title") or " then ".join(", ".join(label for label, _ in group) for group in groups)
     names = " ".join(f"V{n}" for n in range(len(voices) + 1))
     lead_in = (" ".join(click(i) for i in lead_cols) + " | ") if lead_cols else ""
     lines = ["X:1", f"T:{title}", "M:none", "L:1/48", f"Q:1/4={tempo:g}", f"%%score ({names})", "K:C",
              "V:V0", "%%MIDI channel 10", lead_in + " | ".join([clicks] * sections) + " |]"]
-    for n, (g, cells) in enumerate(voices, 1):
-        bars = [pattern(cells) if h == g else rest for h in range(len(groups)) for _ in range(repeat)]
+    for n, (g, note, cells) in enumerate(voices, 1):
+        bars = [pattern(cells, note) if h == g else rest for h in range(len(groups)) for _ in range(repeat)]
         lines += [f"V:V{n}", "%%MIDI channel 10", (f"z{lead_len} | " if lead_len else "") + " | ".join(bars) + " |]"]
     return "\n".join(lines) + "\n", None
 
@@ -497,12 +523,68 @@ _ABCJS_MIDI_JS = """(texts) => texts.map((abc) => {
 })"""
 
 
+def _read_varlen(data: bytes, i: int) -> Tuple[int, int]:
+    value = 0
+    while True:
+        b = data[i]
+        i += 1
+        value = (value << 7) | (b & 0x7F)
+        if not b & 0x80:
+            return value, i
+
+
+def fix_program_channels(midi: bytes) -> bytes:
+    """
+    abcjs writes every track's program change on channel 0, although each
+    track's notes use their own channel, so synthesizers that follow channels
+    play every voice but the first with the default instrument (piano), and a
+    note-less track's program 0 can reset channel 0. Each program change is
+    moved to the channel of its track's notes; program changes in tracks that
+    play no notes move to channel 16, which nothing uses.
+    """
+    data = bytearray(midi)
+    if data[:4] != b"MThd":
+        return midi
+    i = 8 + int.from_bytes(data[4:8], "big")
+    while i + 8 <= len(data) and data[i:i + 4] == b"MTrk":
+        length = int.from_bytes(data[i + 4:i + 8], "big")
+        start, end = i + 8, i + 8 + length
+        programs, note_channel, j, status = [], None, start, 0
+        while j < end:
+            _, j = _read_varlen(data, j)
+            b = data[j]
+            if b == 0xFF:                                  # meta event
+                _, k = _read_varlen(data, j + 2)
+                length_meta, _ = _read_varlen(data, j + 2)
+                j = k + length_meta
+                continue
+            if b in (0xF0, 0xF7):                          # sysex
+                length_sys, k = _read_varlen(data, j + 1)
+                j = k + length_sys
+                continue
+            explicit = bool(b & 0x80)
+            if explicit:
+                status = b
+                j += 1
+            kind = status & 0xF0
+            if kind == 0xC0 and explicit:
+                programs.append(j - 1)                     # position of the status byte
+            if kind == 0x90 and data[j + 1] > 0 and note_channel is None:
+                note_channel = status & 0x0F
+            j += 1 if kind in (0xC0, 0xD0) else 2
+        target = note_channel if note_channel is not None else 15
+        for pos in programs:
+            data[pos] = 0xC0 | target
+        i = end
+    return bytes(data)
+
+
 def _render_midi_abcjs(texts: List[str]) -> List[List[bytes]]:
     try:
         results = render_in_browser(ABCJS_CDN_URL, _ABCJS_MIDI_JS, texts)
     except RenderError as e:
         raise AbcAudioError(f"abcjs MIDI export failed: {e}")
-    return [[base64.b64decode(m) for m in tunes] for tunes in results]
+    return [[fix_program_channels(base64.b64decode(m)) for m in tunes] for tunes in results]
 
 
 def _render_midi_abc2midi(texts: List[str]) -> List[List[bytes]]:

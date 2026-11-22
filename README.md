@@ -359,9 +359,10 @@ Map B:    X  .  . | X  .  . | .  X | X  . | X  .
 - `tempo` (required for audio): numbered counts per minute. Unnumbered header columns (`&`, `e`, `a`) split their count evenly.
 - `play` (optional): the rows to sound. Commas sound together (`play="Person A, Person B"`); semicolons play groups one after another (`"Map A; Map B"`). By default every row with `X`, `x` or `o` sounds; text-only rows never do.
 - `repeat` (optional, default 4): cycles of each group.
+- `sound` (optional, default `clap`): General MIDI percussion, either one name for every row (`sound=claves`) or per row (`sound="Clave=claves, Bass=low-tom"`). Names: clap, claves, cowbell, woodblock, low-woodblock, maracas, cabasa, tambourine, side-stick, bass-drum, low-tom, high-tom, conga, low-conga, muted-conga, bongo, low-bongo, timbale, low-timbale, agogo, low-agogo, triangle, guiro, short-guiro, hi-hat, pedal-hi-hat, ride.
 - `count-in` (optional): counts of woodblock before the claps. By default the second half of the cycle (the whole cycle when it has four counts or fewer), so a twelve-count grid shown from 1 counts in on 7–12 and one shown from 12 counts in on 6–11, entering on the cycle's first count.
 - The woodblock keeps going under the claps as a practice click: high on every count named like the first header count, low on the others.
-- `X`, `x` and `o` are General MIDI hand claps at `!fff!`, `!p!` and `!pp!`. The levels are far apart on purpose: synthesizers such as MuseScore change a clap's level by only a few decibels between neighbouring dynamics.
+- `X`, `x` and `o` play the row's sound at `!fff!`, `!p!` and `!pp!`. The levels are far apart on purpose: synthesizers such as MuseScore change a clap's level by only a few decibels between neighbouring dynamics.
 
 ### 11. Fretboard Diagrams
 

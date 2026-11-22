@@ -9,6 +9,8 @@ import yaml
 from dataclasses import dataclass, field
 from typing import List, Optional, Dict, Any
 
+from .abc_audio import parse_formats
+
 
 @dataclass
 class ChapterInfo:
@@ -45,6 +47,13 @@ class BookConfig:
     mermaid_renderer: str = "auto"
     fretboard_renderer: str = "auto"
     fretdrom_renderer: str = "auto"
+    abc_audio_formats: List[str] = field(default_factory=list)
+    abc_midi_renderer: str = "auto"
+    abc_synth: str = "auto"
+    abc_synth_command: Optional[str] = None
+    abc_soundfont: Optional[str] = None
+    abc_audio_base_url: str = ""
+    abc_player: bool = True
     chapters: List[ChapterInfo] = field(default_factory=list)
 
     @classmethod
@@ -129,6 +138,20 @@ class BookConfig:
         fretboard_renderer = str(data.get("fretboard_renderer", "auto")).lower()
         fretdrom_renderer = str(data.get("fretdrom_renderer", "auto")).lower()
 
+        # ABC audio: `abc_audio: [midi, mp3]` or a mapping with formats and tool settings
+        audio_conf = data.get("abc_audio", {})
+        if not isinstance(audio_conf, dict):
+            audio_conf = {"formats": audio_conf}
+        abc_audio_formats = parse_formats(data.get("abc_audio_formats", audio_conf.get("formats")))
+        abc_midi_renderer = str(audio_conf.get("midi_renderer", "auto")).lower()
+        abc_synth = str(data.get("abc_synth") or audio_conf.get("synth", "auto")).lower()
+        abc_synth_command = audio_conf.get("command") or None
+        abc_soundfont = audio_conf.get("soundfont") or None
+        if abc_soundfont and not os.path.isabs(abc_soundfont):
+            abc_soundfont = os.path.join(book_dir, abc_soundfont)
+        abc_audio_base_url = str(audio_conf.get("base_url") or "")
+        abc_player = bool(data.get("abc_player", True))
+
         # Discover chapters
         explicit_chapters = data.get("chapters")
         discovered_files: List[str] = []
@@ -199,5 +222,12 @@ class BookConfig:
             mermaid_renderer=mermaid_renderer,
             fretboard_renderer=fretboard_renderer,
             fretdrom_renderer=fretdrom_renderer,
+            abc_audio_formats=abc_audio_formats,
+            abc_midi_renderer=abc_midi_renderer,
+            abc_synth=abc_synth,
+            abc_synth_command=abc_synth_command,
+            abc_soundfont=abc_soundfont,
+            abc_audio_base_url=abc_audio_base_url,
+            abc_player=abc_player,
             chapters=chapters
         )

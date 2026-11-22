@@ -14,7 +14,7 @@ from jinja2 import Environment, FileSystemLoader
 from .config import BookConfig, ChapterInfo
 from .indexer import BookIndexer
 from .cover import generate_cover_image
-from . import abc_render, mermaid_render, fretboard_render
+from . import abc_render, abc_audio, mermaid_render, fretboard_render
 from .render_utils import RenderError
 
 
@@ -142,9 +142,19 @@ class BookBuilder:
                     renderer = resolve(getattr(self.config, config_attr)) if texts else None
                     if renderer:
                         svg_jobs.append((name, render, renderer, texts, env_var))
+                abc_texts = [t for _, md in processed_chapters for t in abc_render.extract_abc_blocks(md)]
+                audio_plan = abc_audio.resolve_plan(
+                    self.config.abc_audio_formats,
+                    midi_renderer=self.config.abc_midi_renderer,
+                    synth=self.config.abc_synth,
+                    command=self.config.abc_synth_command,
+                    soundfont=self.config.abc_soundfont,
+                    base_url=self.config.abc_audio_base_url,
+                ) if abc_texts else None
             except RenderError as e:
                 raise BuildError(str(e))
-            epub_path = self._build_epub(processed_chapters, cover_image, svg_jobs)
+            audio_job = (audio_plan, abc_texts) if audio_plan else None
+            epub_path = self._build_epub(processed_chapters, cover_image, svg_jobs, audio_job)
             results["epub"] = epub_path
 
         # 4. Build HTML Website
@@ -155,7 +165,7 @@ class BookBuilder:
         return results
 
     def _build_epub(self, processed_chapters: List[tuple], cover_image: str,
-                    svg_jobs: List[tuple]) -> str:
+                    svg_jobs: List[tuple], audio_job: Optional[tuple] = None) -> str:
         """Compiles standard EPUB 3 document with Pandoc."""
         epub_filename = f"{self.config.title.lower().replace(' ', '-')}.epub"
         # Sanitize filename
@@ -202,6 +212,17 @@ class BookBuilder:
                 except RenderError as e:
                     raise BuildError(str(e))
                 pandoc_env[env_var] = svg_dir
+
+            # Render scores to MIDI/audio files next to the EPUB, linked below each score
+            if audio_job:
+                plan, abc_texts = audio_job
+                try:
+                    audio = abc_audio.render_abc_audio(plan, abc_texts, os.path.dirname(epub_out))
+                except RenderError as e:
+                    raise BuildError(str(e))
+                manifest = os.path.join(tmpdir, "abc-audio.tsv")
+                abc_audio.write_manifest(manifest, audio, plan.base_url)
+                pandoc_env[abc_audio.MANIFEST_ENV_VAR] = manifest
 
             # Prepare pandoc command
             lua_filter = os.path.join(FILTERS_DIR, "libro_filter.lua")
@@ -282,6 +303,7 @@ class BookBuilder:
         index_landing_template = self.jinja_env.get_template("index.html.j2")
 
         has_index = self.config.index_enabled and bool(self.indexer.entries)
+        pandoc_env = dict(os.environ, LIBROMORPH_ABC_PLAYER="1" if self.config.abc_player else "0")
 
         # Render each chapter
         total_chapters = len(processed_chapters)
@@ -294,7 +316,7 @@ class BookBuilder:
                 f"--lua-filter={lua_filter}",
                 "--mathjax",
             ]
-            res = subprocess.run(cmd, input=transformed_md, capture_output=True, text=True)
+            res = subprocess.run(cmd, input=transformed_md, capture_output=True, text=True, env=pandoc_env)
             if res.returncode != 0:
                 raise BuildError(f"Pandoc HTML chapter render failed for {ch.filename}:\n{res.stderr}")
 

@@ -14,6 +14,32 @@ local abc_svg_dir = os.getenv("LIBROMORPH_ABC_SVG_DIR")
 local mermaid_svg_dir = os.getenv("LIBROMORPH_MERMAID_SVG_DIR")
 local fretboard_svg_dir = os.getenv("LIBROMORPH_FRETBOARD_SVG_DIR")
 local fretdrom_svg_dir = os.getenv("LIBROMORPH_FRETDROM_SVG_DIR")
+-- Web reader: playback controls below ABC scores unless the builder turns them off
+local abc_player = os.getenv("LIBROMORPH_ABC_PLAYER") ~= "0"
+
+-- MIDI/audio files rendered from ABC scores for EPUB, keyed by sha1(block text).
+-- Manifest lines: <sha1> TAB <tune label> TAB <FORMAT>=<href> TAB ...
+local abc_audio = {}
+do
+  local path = os.getenv("LIBROMORPH_ABC_AUDIO_MANIFEST")
+  local f = path and io.open(path, "r")
+  if f then
+    for line in f:lines() do
+      local fields = {}
+      for field in (line .. "\t"):gmatch("([^\t]*)\t") do table.insert(fields, field) end
+      if #fields >= 3 then
+        local tune = { label = fields[2], links = {} }
+        for i = 3, #fields do
+          local fmt, href = fields[i]:match("^([^=]+)=(.*)$")
+          if fmt then table.insert(tune.links, { format = fmt, href = href }) end
+        end
+        abc_audio[fields[1]] = abc_audio[fields[1]] or {}
+        table.insert(abc_audio[fields[1]], tune)
+      end
+    end
+    f:close()
+  end
+end
 
 -- Helper: Convert inlines or blocks to plain text or HTML string
 local function stringify(x)
@@ -205,6 +231,26 @@ local function rendered_svg_images(svg_dir, text, alt, class)
   return images
 end
 
+-- Helper: HTML for the MIDI/audio download links rendered from an ABC score
+-- (one line per tune), or "" if none were rendered
+local function abc_audio_links(abc_text)
+  local tunes = abc_audio[pandoc.utils.sha1(abc_text)]
+  if not tunes then return "" end
+  local lines = {}
+  for _, tune in ipairs(tunes) do
+    local links = {}
+    for _, link in ipairs(tune.links) do
+      table.insert(links, string.format('<a class="abc-audio-link" href="%s">%s</a>',
+        html_escape(link.href), html_escape(link.format)))
+    end
+    local label = tune.label ~= "" and (html_escape(tune.label) .. ":") or "Listen:"
+    table.insert(lines, string.format(
+      '<p class="abc-audio-links"><span class="abc-audio-label">%s</span> %s</p>',
+      label, table.concat(links, ' <span class="abc-audio-sep">·</span> ')))
+  end
+  return table.concat(lines, "\n")
+end
+
 -- ABC Music Notation
 local function abc_block(block)
   abc_counter = abc_counter + 1
@@ -221,8 +267,10 @@ local function abc_block(block)
     -- EPUB: Most reading systems don't run scripts, so use the SVGs the
     -- builder pre-rendered for this score (one image per tune/page).
     local alt = title and ("Music score: " .. title) or "Music score"
+    local links = abc_audio_links(abc_text)
     local images = rendered_svg_images(abc_svg_dir, abc_text, alt, "abc-svg")
     if #images > 0 then
+      if links ~= "" then table.insert(images, pandoc.RawBlock('html', links)) end
       return pandoc.Div(images, pandoc.Attr(abc_id, { "abc-score", "abc-score-epub" }))
     end
 
@@ -231,8 +279,8 @@ local function abc_block(block)
     local out = string.format(
       '<div class="abc-score abc-score-epub" id="%s"%s>\n' ..
       '<pre class="abc-source"><code>%s</code></pre>\n' ..
-      '</div>',
-      abc_id, title_attr, escaped
+      '%s</div>',
+      abc_id, title_attr, escaped, links ~= "" and (links .. "\n") or ""
     )
     return pandoc.RawBlock('html', out)
   else
@@ -244,13 +292,16 @@ local function abc_block(block)
     local out = string.format(
       '<div class="abc-score" id="%s"%s>\n' ..
       '<div class="abc-render"></div>\n' ..
+      '%s' ..
       '<script type="text/vnd.abc">%s</script>\n' ..
       '<details class="abc-source-toggle">\n' ..
       '  <summary>View ABC Source</summary>\n' ..
       '  <pre class="abc-source"><code>%s</code></pre>\n' ..
       '</details>\n' ..
       '</div>',
-      abc_id, title_attr, script_text, escaped
+      abc_id, title_attr,
+      abc_player and '<div class="abc-audio" aria-label="Play this score"></div>\n' or "",
+      script_text, escaped
     )
     return pandoc.RawBlock('html', out)
   end

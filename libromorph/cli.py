@@ -12,6 +12,7 @@ from .builder import BookBuilder, BuildError
 from .server import run_preview_server
 from .abc_render import RENDERER_CHOICES as ABC_RENDERER_CHOICES
 from .mermaid_render import RENDERER_CHOICES as MERMAID_RENDERER_CHOICES
+from .abc_audio import SYNTH_CHOICES as ABC_SYNTH_CHOICES
 
 
 THEMES = {
@@ -46,6 +47,13 @@ def create_parser() -> argparse.ArgumentParser:
     build_parser.add_argument("--no-index", action="store_true", help="Disable automatic alphabetical Index generation")
     build_parser.add_argument("--abc-renderer", choices=ABC_RENDERER_CHOICES,
                               help="Engine for rendering ABC music scores to SVG in EPUB (default: auto)")
+    build_parser.add_argument("--abc-audio", metavar="FORMATS",
+                              help="Render EPUB music scores to audio files linked below each score: "
+                                   "comma separated midi, mp3, aac, or 'none'")
+    build_parser.add_argument("--abc-synth", choices=ABC_SYNTH_CHOICES,
+                              help="External tool for synthesizing MP3/AAC from MIDI (default: auto)")
+    build_parser.add_argument("--no-abc-player", action="store_true",
+                              help="Leave out the playback controls below scores in the HTML website")
     build_parser.add_argument("--mermaid-renderer", choices=MERMAID_RENDERER_CHOICES,
                               help="Engine for rendering Mermaid diagrams to SVG in EPUB (default: auto)")
     build_parser.add_argument("--fretboard-renderer", choices=["auto", "fretboard-js", "none"],
@@ -149,6 +157,12 @@ def main():
             overrides["index_enabled"] = False
         if args.abc_renderer:
             overrides["abc_renderer"] = args.abc_renderer
+        if args.abc_audio is not None:
+            overrides["abc_audio_formats"] = args.abc_audio
+        if args.abc_synth:
+            overrides["abc_synth"] = args.abc_synth
+        if args.no_abc_player:
+            overrides["abc_player"] = False
         if args.mermaid_renderer:
             overrides["mermaid_renderer"] = args.mermaid_renderer
         if args.fretboard_renderer:

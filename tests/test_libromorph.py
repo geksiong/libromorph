@@ -3,6 +3,7 @@ tests/test_libromorph.py: Test suite covering filters, indexer, cover generator,
 """
 
 import os
+import shutil
 import tempfile
 import subprocess
 import zipfile
@@ -11,7 +12,7 @@ from libromorph.config import BookConfig
 from libromorph.builder import BookBuilder
 from libromorph.indexer import BookIndexer, slugify
 from libromorph.cover import generate_cover_image
-from libromorph import abc_render, mermaid_render, fretboard_render
+from libromorph import abc_render, abc_audio, mermaid_render, fretboard_render
 
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -185,6 +186,126 @@ def test_abc_filter_epub_uses_rendered_svg():
             assert 'class="abc-svg"' in ch1_content
             assert "abc-source" not in ch1_content
             assert any(name.endswith(".svg") for name in z.namelist())
+
+
+def test_abc_filter_html_player_placeholder():
+    cmd = ["pandoc", "-f", "markdown", "-t", "html", f"--lua-filter={FILTER_PATH}"]
+    res = subprocess.run(cmd, input=ABC_INPUT, capture_output=True, text=True)
+    assert '<div class="abc-audio"' in res.stdout
+
+    env = dict(os.environ, LIBROMORPH_ABC_PLAYER="0")
+    res = subprocess.run(cmd, input=ABC_INPUT, capture_output=True, text=True, env=env)
+    assert res.returncode == 0
+    assert "abc-audio" not in res.stdout
+
+
+def test_abc_filter_epub_audio_links():
+    abc_text = abc_render.extract_abc_blocks(ABC_INPUT)[0]
+    with tempfile.TemporaryDirectory() as tmpdir:
+        manifest = os.path.join(tmpdir, "abc-audio.tsv")
+        audio = {abc_render.abc_hash(abc_text): [abc_audio.TuneAudio(
+            label="", files=[("midi", "audio/midi/twinkle.mid"), ("mp3", "audio/mp3/twinkle.mp3")])]}
+        abc_audio.write_manifest(manifest, audio, base_url="https://example.com/book/")
+
+        epub_path = os.path.join(tmpdir, "out.epub")
+        cmd = ["pandoc", "-f", "markdown", "-t", "epub3", f"--lua-filter={FILTER_PATH}", "-o", epub_path]
+        env = dict(os.environ, LIBROMORPH_ABC_AUDIO_MANIFEST=manifest)
+        res = subprocess.run(cmd, input=ABC_INPUT, capture_output=True, text=True, env=env)
+        assert res.returncode == 0
+        with zipfile.ZipFile(epub_path, "r") as z:
+            ch1_content = z.read("EPUB/text/ch001.xhtml").decode("utf-8")
+        # Links sit inside the score block, after the notation
+        assert ch1_content.index("C C G G") < ch1_content.index('class="abc-audio-links"')
+        assert 'href="https://example.com/book/audio/midi/twinkle.mid">MIDI</a>' in ch1_content
+        assert 'href="https://example.com/book/audio/mp3/twinkle.mp3">MP3</a>' in ch1_content
+
+
+def test_abc_audio_parse_formats_and_titles():
+    assert abc_audio.parse_formats(None) == []
+    assert abc_audio.parse_formats("none") == []
+    assert abc_audio.parse_formats("midi, MP3,m4a") == ["midi", "mp3", "aac"]
+    assert abc_audio.parse_formats(["mp3", "mp3"]) == ["mp3"]
+    with pytest.raises(ValueError, match="ogg"):
+        abc_audio.parse_formats("ogg")
+    assert abc_audio.tune_titles("X:1\nT:One\nT:Sub\nK:C\nC|\n\nX:2\nK:G\nG|\n") == ["One", ""]
+    assert abc_audio.tune_titles("K:C\nC|") == [""]
+
+
+def test_abc_audio_plan_resolution(monkeypatch):
+    assert abc_audio.resolve_plan([]) is None
+    monkeypatch.setattr(abc_audio, "check_midi_renderer", lambda name: "missing")
+    assert abc_audio.resolve_plan(["midi", "mp3"]) is None
+    with pytest.raises(abc_audio.AbcAudioError, match="abcmidi"):
+        abc_audio.resolve_plan(["midi"], midi_renderer="abc2midi")
+
+    monkeypatch.setattr(abc_audio, "check_midi_renderer", lambda name: None)
+    monkeypatch.setattr(abc_audio, "check_synth", lambda name, *a: "missing")
+    # No synth under 'auto': keep MIDI, drop the audio formats
+    plan = abc_audio.resolve_plan(["midi", "mp3"])
+    assert plan.formats == ["midi"] and plan.synth is None
+    assert abc_audio.resolve_plan(["aac"]) is None
+    with pytest.raises(abc_audio.AbcAudioError, match="MuseScore"):
+        abc_audio.resolve_plan(["mp3"], synth="musescore")
+
+    monkeypatch.setattr(abc_audio, "check_synth", lambda name, *a: None if name == "timidity" else "missing")
+    plan = abc_audio.resolve_plan(["mp3", "aac"])
+    assert plan.synth == "timidity" and plan.midi_renderer == "abc2midi"
+
+
+def test_abc_audio_command_synth_requires_program(monkeypatch):
+    monkeypatch.setattr(abc_audio.shutil, "which", lambda name: None)
+    assert "not set" in abc_audio.check_synth("command", ["mp3"])
+    assert "not found" in abc_audio.check_synth("command", ["mp3"], command="nosuchsynth {input} {output}")
+    monkeypatch.setattr(abc_audio, "find_musescore", lambda: "/opt/mscore")
+    assert abc_audio.check_synth("musescore", ["mp3"]) is None
+    assert "ffmpeg" in abc_audio.check_synth("musescore", ["aac"])
+
+
+def test_render_abc_audio_writes_files(monkeypatch):
+    texts = ["X:1\nT:Same Name\nK:C\nC|", "X:1\nT:Same Name\nK:G\nG|",
+             "X:1\nT:First\nK:C\nC|\nX:2\nT:Second\nK:C\nE|"]
+    monkeypatch.setitem(abc_audio._MIDI_FUNCS, "abc2midi",
+                        lambda ts: [[b"MThd" + t.encode()[:4]] * len(abc_audio.tune_titles(t)) for t in ts])
+    plan = abc_audio.AudioPlan(formats=["midi", "mp3"], midi_renderer="abc2midi", synth="command",
+                               command=f"{shutil.which('cp')} {{input}} {{output}}")
+    with tempfile.TemporaryDirectory() as out_dir:
+        stale = os.path.join(out_dir, "audio", "mp3", "old.mp3")
+        os.makedirs(os.path.dirname(stale))
+        open(stale, "w").close()
+
+        audio = abc_audio.render_abc_audio(plan, texts + texts[:1], out_dir)
+        assert len(audio) == 3
+        assert not os.path.exists(stale)
+        assert sorted(os.listdir(os.path.join(out_dir, "audio", "midi"))) == [
+            "first-1.mid", "first-2.mid", "same-name-2.mid", "same-name.mid"]
+        assert sorted(os.listdir(os.path.join(out_dir, "audio", "mp3"))) == [
+            "first-1.mp3", "first-2.mp3", "same-name-2.mp3", "same-name.mp3"]
+
+        multi = audio[abc_render.abc_hash(texts[2])]
+        assert [t.label for t in multi] == ["First", "Second"]
+        assert multi[1].files == [("midi", "audio/midi/first-2.mid"), ("mp3", "audio/mp3/first-2.mp3")]
+        assert audio[abc_render.abc_hash(texts[0])][0].label == ""
+
+
+def test_config_abc_audio_settings():
+    with tempfile.TemporaryDirectory() as book_dir:
+        with open(os.path.join(book_dir, "book.yaml"), "w", encoding="utf-8") as f:
+            f.write("abc_audio:\n  formats: [midi, aac]\n  synth: fluidsynth\n"
+                    "  soundfont: sf/gm.sf2\n  base_url: https://example.com/\nabc_player: false\n")
+        config = BookConfig.load(book_dir)
+        assert config.abc_audio_formats == ["midi", "aac"]
+        assert config.abc_synth == "fluidsynth"
+        assert config.abc_soundfont == os.path.join(book_dir, "sf", "gm.sf2")
+        assert config.abc_audio_base_url == "https://example.com/"
+        assert config.abc_player is False
+
+        config = BookConfig.load(book_dir, overrides={"abc_audio_formats": "none", "abc_synth": "musescore"})
+        assert config.abc_audio_formats == [] and config.abc_synth == "musescore"
+
+        with open(os.path.join(book_dir, "book.yaml"), "w", encoding="utf-8") as f:
+            f.write("abc_audio: mp3\n")
+        config = BookConfig.load(book_dir)
+        assert config.abc_audio_formats == ["mp3"] and config.abc_player is True
 
 
 def test_abc_renderer_resolution(monkeypatch):

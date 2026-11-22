@@ -1,0 +1,457 @@
+"""
+libromorph.abc_audio: Build-time rendering of ABC scores to MIDI and audio for EPUB.
+
+Each ```abc block is converted to one MIDI file per tune, and optionally
+synthesized to MP3 and/or AAC with an external tool. The files are written to
+`<epub folder>/audio/<format>/` and the Lua filter adds download links below
+the score in the EPUB.
+
+MIDI renderers (`abc_audio.midi_renderer` in book.yaml):
+  - abc2midi : the abc2midi command-line tool from the abcMIDI package
+  - abcjs    : abcjs in headless Chrome/Chromium via Playwright
+  - auto     : first available of the above
+
+Synthesizers for MP3/AAC (`abc_audio.synth`):
+  - musescore  : MuseScore's command line (mscore / musescore4 / ...)
+  - timidity   : TiMidity++ to WAV, then ffmpeg
+  - fluidsynth : FluidSynth with a SoundFont to WAV, then ffmpeg
+  - command    : a custom command line with {input}, {output} and {format}
+  - auto       : first available of musescore, timidity, fluidsynth
+"""
+
+import base64
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.parse
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Tuple
+
+from .render_utils import RenderError, check_playwright, content_hash, render_in_browser
+from .abc_render import ABCJS_CDN_URL
+from .indexer import slugify
+
+
+# Output format -> (link label, file extension). AAC is written in an MP4
+# container (.m4a), which browsers and media players open directly.
+AUDIO_FORMATS: Dict[str, Tuple[str, str]] = {
+    "midi": ("MIDI", ".mid"),
+    "mp3": ("MP3", ".mp3"),
+    "aac": ("AAC", ".m4a"),
+}
+
+MIDI_RENDERERS = ["abc2midi", "abcjs"]
+MIDI_RENDERER_CHOICES = ["auto"] + MIDI_RENDERERS
+SYNTHS = ["musescore", "timidity", "fluidsynth"]
+SYNTH_CHOICES = ["auto", "command"] + SYNTHS
+
+# Executable names MuseScore installs under, newest first
+MUSESCORE_BINARIES = ["mscore4portable", "musescore4", "mscore4", "MuseScore4",
+                      "mscore", "musescore", "mscore3", "musescore3", "MuseScore3"]
+MUSESCORE_MAC_PATHS = ["/Applications/MuseScore 4.app/Contents/MacOS/mscore",
+                       "/Applications/MuseScore 3.app/Contents/MacOS/mscore"]
+SOUNDFONT_PATHS = ["/usr/share/sounds/sf2/FluidR3_GM.sf2", "/usr/share/sounds/sf2/default-GM.sf2",
+                   "/usr/share/soundfonts/FluidR3_GM.sf2", "/usr/share/soundfonts/default.sf2",
+                   "/usr/local/share/soundfonts/default.sf2", "/opt/homebrew/share/soundfonts/default.sf2"]
+
+INSTALL_HINTS = {
+    "abc2midi": "install abcMIDI (e.g. `apt install abcmidi` or `brew install abcmidi`)",
+    "abcjs": "pip install 'libromorph[music]' (Playwright), plus Google Chrome/Chromium "
+             "or `playwright install chromium`",
+    "musescore": "install MuseScore (https://musescore.org) and put `mscore` on PATH",
+    "timidity": "install TiMidity++ and ffmpeg (e.g. `apt install timidity ffmpeg`)",
+    "fluidsynth": "install FluidSynth, ffmpeg and a General MIDI SoundFont "
+                  "(e.g. `apt install fluidsynth fluid-soundfont-gm ffmpeg`), or set abc_audio.soundfont",
+    "command": "set abc_audio.command, e.g. \"mscore -o {output} {input}\"",
+    "ffmpeg": "install ffmpeg (e.g. `apt install ffmpeg` or `brew install ffmpeg`)",
+}
+
+MANIFEST_ENV_VAR = "LIBROMORPH_ABC_AUDIO_MANIFEST"
+
+
+class AbcAudioError(RenderError):
+    pass
+
+
+@dataclass
+class AudioPlan:
+    """What to render, resolved from the config after checking dependencies."""
+    formats: List[str]
+    midi_renderer: str
+    synth: Optional[str] = None
+    command: Optional[str] = None
+    soundfont: Optional[str] = None
+    base_url: str = ""
+
+
+@dataclass
+class TuneAudio:
+    label: str
+    files: List[Tuple[str, str]] = field(default_factory=list)  # (format, path relative to the EPUB folder)
+
+
+# ---------------------------------------------------------------------------
+# Config parsing
+# ---------------------------------------------------------------------------
+
+def parse_formats(value) -> List[str]:
+    """Accepts a list or a comma separated string; 'none', false or empty disable audio."""
+    if value is None or value is False:
+        return []
+    if value is True:
+        return ["midi"]
+    items = value if isinstance(value, list) else str(value).split(",")
+    formats = []
+    for item in items:
+        name = str(item).strip().lower()
+        if name in ("", "none", "off", "false"):
+            continue
+        if name == "mid":
+            name = "midi"
+        if name == "m4a":
+            name = "aac"
+        if name not in AUDIO_FORMATS:
+            raise ValueError(f"Unknown abc_audio format '{item}'. Choose from: {', '.join(AUDIO_FORMATS)}")
+        if name not in formats:
+            formats.append(name)
+    return formats
+
+
+# ---------------------------------------------------------------------------
+# Tool discovery and dependency checks
+# ---------------------------------------------------------------------------
+
+def find_musescore() -> Optional[str]:
+    for name in MUSESCORE_BINARIES:
+        path = shutil.which(name)
+        if path:
+            return path
+    for path in MUSESCORE_MAC_PATHS:
+        if os.path.exists(path):
+            return path
+    return None
+
+
+def find_soundfont(configured: Optional[str]) -> Optional[str]:
+    if configured:
+        return configured if os.path.exists(configured) else None
+    return next((p for p in SOUNDFONT_PATHS if os.path.exists(p)), None)
+
+
+def check_midi_renderer(name: str) -> Optional[str]:
+    if name == "abc2midi":
+        return None if shutil.which("abc2midi") else "'abc2midi' not found on PATH"
+    if name == "abcjs":
+        return check_playwright()
+    return f"unknown MIDI renderer '{name}'"
+
+
+def check_synth(name: str, formats: List[str], command: Optional[str] = None,
+                soundfont: Optional[str] = None) -> Optional[str]:
+    """Returns None if `name` can produce every audio format in `formats`, or a reason string."""
+    has_ffmpeg = shutil.which("ffmpeg") is not None
+    if name == "command":
+        if not command:
+            return "abc_audio.command is not set"
+        try:
+            program = shlex.split(command)[0]
+        except (ValueError, IndexError):
+            return f"cannot parse abc_audio.command '{command}'"
+        return None if shutil.which(program) or os.path.exists(program) else f"'{program}' not found on PATH"
+    if name == "musescore":
+        if not find_musescore():
+            return "MuseScore ('mscore', 'musescore4', ...) not found on PATH"
+        if "aac" in formats and not has_ffmpeg:
+            return "'ffmpeg' not found on PATH (needed to encode AAC)"
+        return None
+    if name in ("timidity", "fluidsynth"):
+        if not shutil.which(name):
+            return f"'{name}' not found on PATH"
+        if name == "fluidsynth" and not find_soundfont(soundfont):
+            return (f"SoundFont '{soundfont}' not found" if soundfont
+                    else "no General MIDI SoundFont found (set abc_audio.soundfont)")
+        if not has_ffmpeg:
+            return "'ffmpeg' not found on PATH (needed to encode MP3/AAC)"
+        return None
+    return f"unknown synth '{name}'"
+
+
+def _resolve(kind: str, choice: str, candidates: List[str], check) -> Optional[str]:
+    """Picks the configured tool, or the first usable candidate for 'auto' (None with a warning if none is)."""
+    if choice != "auto":
+        reason = check(choice)
+        if reason is not None:
+            raise AbcAudioError(
+                f"ABC {kind} '{choice}' is unavailable: {reason}.\n  To fix: {INSTALL_HINTS[choice]}")
+        return choice
+    reasons = []
+    for name in candidates:
+        reason = check(name)
+        if reason is None:
+            return name
+        reasons.append(f"  - {name}: {reason}")
+    print(f"[LibroMorph] Warning: no ABC {kind} available.\n" + "\n".join(reasons))
+    return None
+
+
+def resolve_plan(formats: List[str], midi_renderer: str = "auto", synth: str = "auto",
+                 command: Optional[str] = None, soundfont: Optional[str] = None,
+                 base_url: str = "") -> Optional[AudioPlan]:
+    """
+    Checks dependencies up front and returns what will be rendered, or None if nothing will.
+    Explicitly chosen tools that are unavailable are errors; 'auto' degrades with a warning
+    (no synth: MIDI only; no MIDI renderer: no audio at all).
+    """
+    if not formats:
+        return None
+    midi_renderer = (midi_renderer or "auto").lower()
+    synth = (synth or "auto").lower()
+    if midi_renderer not in MIDI_RENDERER_CHOICES:
+        raise AbcAudioError(f"Unknown abc_audio.midi_renderer '{midi_renderer}'. "
+                            f"Choose from: {', '.join(MIDI_RENDERER_CHOICES)}")
+    if synth not in SYNTH_CHOICES:
+        raise AbcAudioError(f"Unknown abc_audio.synth '{synth}'. Choose from: {', '.join(SYNTH_CHOICES)}")
+    if command and synth == "auto":
+        synth = "command"
+
+    renderer = _resolve("MIDI renderer", midi_renderer, MIDI_RENDERERS, check_midi_renderer)
+    if renderer is None:
+        print("[LibroMorph] Warning: EPUB scores will have no MIDI/audio links.")
+        return None
+
+    audio_formats = [f for f in formats if f != "midi"]
+    chosen_synth = None
+    if audio_formats:
+        chosen_synth = _resolve("audio synth", synth, SYNTHS,
+                                lambda name: check_synth(name, audio_formats, command, soundfont))
+        if chosen_synth is None:
+            print(f"[LibroMorph] Warning: skipping {', '.join(f.upper() for f in audio_formats)} files.")
+            formats = [f for f in formats if f == "midi"]
+            if not formats:
+                return None
+    return AudioPlan(formats=formats, midi_renderer=renderer, synth=chosen_synth,
+                     command=command, soundfont=find_soundfont(soundfont) if chosen_synth == "fluidsynth" else soundfont,
+                     base_url=base_url or "")
+
+
+# ---------------------------------------------------------------------------
+# ABC parsing helpers
+# ---------------------------------------------------------------------------
+
+def tune_titles(abc_text: str) -> List[str]:
+    """Title (first T: field) of each tune in a block; tunes start at X: lines."""
+    titles: List[Optional[str]] = []
+    for line in abc_text.splitlines():
+        if re.match(r"X:", line):
+            titles.append(None)
+        m = re.match(r"T:\s*(.*?)\s*$", line)
+        if m and m.group(1):
+            if not titles:
+                titles.append(None)
+            if titles[-1] is None:
+                titles[-1] = m.group(1)
+    return [t or "" for t in titles] or [""]
+
+
+# ---------------------------------------------------------------------------
+# MIDI renderers: each takes a list of ABC texts and returns, per text, the MIDI bytes of each tune
+# ---------------------------------------------------------------------------
+
+_ABCJS_MIDI_JS = """(texts) => texts.map((abc) => {
+    return ABCJS.parseOnly(abc).map((tune) => {
+        const midi = ABCJS.synth.getMidiFile(tune, { midiOutputType: "binary" });
+        let s = "";
+        for (let i = 0; i < midi.length; i++) s += String.fromCharCode(midi[i]);
+        return btoa(s);
+    });
+})"""
+
+
+def _render_midi_abcjs(texts: List[str]) -> List[List[bytes]]:
+    try:
+        results = render_in_browser(ABCJS_CDN_URL, _ABCJS_MIDI_JS, texts)
+    except RenderError as e:
+        raise AbcAudioError(f"abcjs MIDI export failed: {e}")
+    return [[base64.b64decode(m) for m in tunes] for tunes in results]
+
+
+def _render_midi_abc2midi(texts: List[str]) -> List[List[bytes]]:
+    results = []
+    for abc in texts:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            src = os.path.join(tmpdir, "score.abc")
+            with open(src, "w", encoding="utf-8") as f:
+                # abc2midi only plays tunes that start with an X: field
+                f.write(("" if re.search(r"^X:", abc, re.M) else "X:1\n") + abc + "\n")
+            # Without -o, abc2midi writes score<X>.mid for every tune in the file
+            res = subprocess.run(["abc2midi", src], capture_output=True, text=True, cwd=tmpdir)
+            files = [f for f in os.listdir(tmpdir) if re.fullmatch(r"score\d*\.mid", f)]
+            files.sort(key=lambda f: int(re.sub(r"\D", "", f) or 0))
+            if not files:
+                raise AbcAudioError(f"abc2midi failed:\n{res.stderr or res.stdout}")
+            tunes = []
+            for name in files:
+                with open(os.path.join(tmpdir, name), "rb") as f:
+                    tunes.append(f.read())
+            results.append(tunes)
+    return results
+
+
+_MIDI_FUNCS = {
+    "abc2midi": _render_midi_abc2midi,
+    "abcjs": _render_midi_abcjs,
+}
+
+
+# ---------------------------------------------------------------------------
+# Synthesis: MIDI -> MP3 / AAC
+# ---------------------------------------------------------------------------
+
+def _run(cmd: List[str], what: str, env: Optional[Dict[str, str]] = None):
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, env=env)
+    except OSError as e:
+        raise AbcAudioError(f"{what} failed to start: {e}")
+    if res.returncode != 0:
+        raise AbcAudioError(f"{what} failed:\n$ {shlex.join(cmd)}\n{res.stderr or res.stdout}")
+
+
+def _encode(wav: str, out: str, fmt: str):
+    codec = (["-codec:a", "libmp3lame", "-q:a", "2"] if fmt == "mp3"
+             else ["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"])
+    _run(["ffmpeg", "-y", "-loglevel", "error", "-i", wav, *codec, out], "ffmpeg")
+
+
+def _musescore_env() -> Dict[str, str]:
+    env = dict(os.environ)
+    # MuseScore is a Qt app: let it run without a display on headless Linux machines
+    if sys.platform.startswith("linux") and not (env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")):
+        env.setdefault("QT_QPA_PLATFORM", "offscreen")
+    return env
+
+
+def synthesize(plan: AudioPlan, midi_path: str, out_path: str, fmt: str, workdir: str):
+    """Renders one MIDI file to `out_path` in `fmt` ('mp3' or 'aac')."""
+    if out_path and os.path.exists(out_path):
+        os.remove(out_path)
+    if plan.synth == "command":
+        cmd = [arg.format(input=midi_path, output=out_path, format=fmt) for arg in shlex.split(plan.command)]
+        _run(cmd, "abc_audio.command")
+    elif plan.synth == "musescore" and fmt == "mp3":
+        _run([find_musescore(), "-o", out_path, midi_path], "MuseScore", env=_musescore_env())
+    else:
+        wav = os.path.join(workdir, "synth.wav")
+        if plan.synth == "musescore":
+            _run([find_musescore(), "-o", wav, midi_path], "MuseScore", env=_musescore_env())
+        elif plan.synth == "timidity":
+            _run(["timidity", "-Ow", "-o", wav, midi_path], "TiMidity")
+        elif plan.synth == "fluidsynth":
+            _run(["fluidsynth", "-ni", "-q", "-F", wav, "-r", "44100", plan.soundfont, midi_path], "FluidSynth")
+        _encode(wav, out_path, fmt)
+    if not os.path.exists(out_path) or os.path.getsize(out_path) == 0:
+        raise AbcAudioError(f"{plan.synth} produced no {fmt.upper()} output at {out_path}")
+
+
+# ---------------------------------------------------------------------------
+# Orchestration
+# ---------------------------------------------------------------------------
+
+def _clear_old_outputs(audio_dir: str, formats: List[str]):
+    """Removes files from earlier builds so renamed or deleted scores don't linger."""
+    for fmt in formats:
+        fmt_dir = os.path.join(audio_dir, fmt)
+        ext = AUDIO_FORMATS[fmt][1]
+        if os.path.isdir(fmt_dir):
+            for name in os.listdir(fmt_dir):
+                path = os.path.join(fmt_dir, name)
+                if name.endswith(ext) and os.path.isfile(path):
+                    os.remove(path)
+
+
+def render_abc_audio(plan: AudioPlan, texts: List[str], epub_dir: str,
+                     subdir: str = "audio") -> Dict[str, List[TuneAudio]]:
+    """
+    Renders unique ABC texts to `<epub_dir>/<subdir>/<format>/<name><ext>`.
+    Returns {sha1(text): [TuneAudio per tune]} with paths relative to `epub_dir`.
+    """
+    unique = list(dict.fromkeys(texts))
+    if not unique:
+        return {}
+    audio_dir = os.path.join(epub_dir, subdir)
+    _clear_old_outputs(audio_dir, plan.formats)
+
+    print(f"[LibroMorph] Rendering {len(unique)} ABC score(s) to MIDI with {plan.midi_renderer}...")
+    try:
+        midis = _MIDI_FUNCS[plan.midi_renderer](unique)
+    except AbcAudioError:
+        raise
+    except RenderError as e:
+        raise AbcAudioError(str(e))
+
+    audio_formats = [f for f in plan.formats if f != "midi"]
+    if audio_formats:
+        print(f"[LibroMorph] Synthesizing {', '.join(f.upper() for f in audio_formats)} with {plan.synth}...")
+
+    used_names = set()
+    result: Dict[str, List[TuneAudio]] = {}
+    with tempfile.TemporaryDirectory() as workdir:
+        for text, tunes in zip(unique, midis):
+            if not tunes:
+                raise AbcAudioError(f"{plan.midi_renderer} produced no MIDI for block:\n{text[:200]}")
+            titles = tune_titles(text)
+            base = slugify(titles[0]) or "score"
+            name, n = base, 2
+            while name in used_names:
+                name, n = f"{base}-{n}", n + 1
+            used_names.add(name)
+
+            entries = []
+            for i, midi in enumerate(tunes):
+                title = titles[i] if i < len(titles) else ""
+                stem = name if len(tunes) == 1 else f"{name}-{i + 1}"
+                label = "" if len(tunes) == 1 else (title or f"Tune {i + 1}")
+                entry = TuneAudio(label=label)
+
+                if "midi" in plan.formats:
+                    midi_path = os.path.join(audio_dir, "midi", stem + ".mid")
+                    os.makedirs(os.path.dirname(midi_path), exist_ok=True)
+                else:
+                    midi_path = os.path.join(workdir, stem + ".mid")
+                with open(midi_path, "wb") as f:
+                    f.write(midi)
+
+                for fmt in plan.formats:
+                    ext = AUDIO_FORMATS[fmt][1]
+                    rel = f"{subdir}/{fmt}/{stem}{ext}"
+                    if fmt != "midi":
+                        out_path = os.path.join(epub_dir, *rel.split("/"))
+                        os.makedirs(os.path.dirname(out_path), exist_ok=True)
+                        synthesize(plan, midi_path, out_path, fmt, workdir)
+                    entry.files.append((fmt, rel))
+                entries.append(entry)
+            result[content_hash(text)] = entries
+    return result
+
+
+def link_href(rel_path: str, base_url: str = "") -> str:
+    href = urllib.parse.quote(rel_path)
+    if base_url:
+        return base_url.rstrip("/") + "/" + href
+    return href
+
+
+def write_manifest(path: str, audio: Dict[str, List[TuneAudio]], base_url: str = ""):
+    """
+    Writes the table the Lua filter reads, one line per tune:
+    <sha1>\\t<label>\\t<LABEL>=<href>\\t<LABEL>=<href>...
+    """
+    with open(path, "w", encoding="utf-8") as f:
+        for digest, tunes in audio.items():
+            for tune in tunes:
+                label = re.sub(r"[\t\r\n]+", " ", tune.label)
+                links = [f"{AUDIO_FORMATS[fmt][0]}={link_href(rel, base_url)}" for fmt, rel in tune.files]
+                f.write("\t".join([digest, label, *links]) + "\n")

@@ -3,7 +3,9 @@
  *
  * Finds all .abc-score containers, reads the ABC source from the embedded
  * <script type="text/vnd.abc"> element, and renders sheet music SVGs into
- * the .abc-render target div.
+ * the .abc-render target div. When the score has an .abc-audio placeholder,
+ * abcjs's synth controls are added there to play the score in the browser,
+ * highlighting each note as it sounds.
  */
 
 (function () {
@@ -25,6 +27,43 @@
     }
   }
 
+  function setupPlayer(audioEl, visualObj, renderEl) {
+    if (!ABCJS.synth || !ABCJS.synth.supportsAudio()) {
+      audioEl.remove();
+      return;
+    }
+
+    function clearHighlight() {
+      renderEl.querySelectorAll(".abc-note-playing").forEach(function (el) {
+        el.classList.remove("abc-note-playing");
+      });
+    }
+
+    var cursorControl = {
+      onEvent: function (ev) {
+        clearHighlight();
+        (ev.elements || []).forEach(function (group) {
+          group.forEach(function (el) { el.classList.add("abc-note-playing"); });
+        });
+      },
+      onFinished: clearHighlight
+    };
+
+    var controller = new ABCJS.synth.SynthController();
+    controller.load(audioEl, cursorControl, {
+      displayLoop: true,
+      displayRestart: true,
+      displayPlay: true,
+      displayProgress: true,
+      displayWarp: true
+    });
+    // Sound is prepared on the first press of Play (browsers need a user gesture)
+    controller.setTune(visualObj, false).catch(function (err) {
+      console.warn("[LibroMorph] ABC audio unavailable:", err);
+      audioEl.remove();
+    });
+  }
+
   document.addEventListener("DOMContentLoaded", function () {
     var scoreContainers = document.querySelectorAll(".abc-score");
     if (scoreContainers.length === 0) return;
@@ -39,7 +78,7 @@
         var abcText = scriptEl.textContent.replace(/<\\\//g, "</");
 
         try {
-          ABCJS.renderAbc(renderEl, abcText, {
+          var visualObjs = ABCJS.renderAbc(renderEl, abcText, {
             responsive: "resize",
             staffwidth: 700,
             paddingtop: 10,
@@ -47,6 +86,16 @@
             add_classes: true
           });
           renderEl.classList.add("abc-rendered");
+
+          var audioEl = container.querySelector(".abc-audio");
+          if (audioEl && visualObjs && visualObjs[0]) {
+            try {
+              setupPlayer(audioEl, visualObjs[0], renderEl);
+            } catch (err) {
+              console.warn("[LibroMorph] ABC player error:", err);
+              audioEl.remove();
+            }
+          }
         } catch (err) {
           console.error("[LibroMorph] ABC render error:", err);
           renderEl.innerHTML = '<p class="abc-error">⚠ Could not render ABC notation.</p>';

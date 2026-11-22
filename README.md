@@ -20,7 +20,7 @@
 - ⇅ **Vertical Writing & Tate-chū-yoko**: Full support for vertical columns and upright numbers in vertical text via `{tcy:42}` and `[2026]{.tcy}`.
 - 📝 **Interactive Self-Check Quizzes**: Write quizzes using simple markdown lists (`::: quiz` and `- [x]`). Generates animated interactive quiz widgets for HTML and `<details>` answer reveals for EPUB readers.
 - 📐 **Mathematical Formulas**: LaTeX formulas (`$E = mc^2$` and `$$\dots$$`) rendered to standards-compliant **MathML** for EPUB 3, and interactive **MathJax 3** for web readers.
-- 🎵 **ABC Music Notation**: Fenced ` ```abc ` code blocks are rendered as sheet music with [abcjs](https://www.abcjs.net) in web readers (with a "View ABC Source" toggle), and pre-rendered to SVG images for EPUB with your choice of abcjs, abcm2ps or abc2svg.
+- 🎵 **ABC Music Notation**: Fenced ` ```abc ` code blocks are rendered as sheet music with [abcjs](https://www.abcjs.net) in web readers (with a "View ABC Source" toggle), and pre-rendered to SVG images for EPUB with your choice of abcjs, abcm2ps or abc2svg. Web readers get a player bar below each score; EPUBs can link MIDI, MP3 or AAC files rendered with abc2midi and MuseScore, TiMidity++, FluidSynth or your own command.
 - 🔀 **Mermaid Diagrams**: Fenced ` ```mermaid ` code blocks are drawn with [Mermaid](https://mermaid.js.org) in web readers (following the light/dark color mode), and pre-rendered to SVG images for EPUB with mermaid.js or mermaid-cli.
 - 🎸 **Chord Diagrams**: Fenced ` ```chord ` code blocks draw fretboard chord diagrams (guitar, ukulele or any fretted instrument) as SVG, with fingerings and barres, with no extra dependencies.
 - 🥁 **Rhythm Grids**: Fenced ` ```rhythm-grid ` blocks turn column-aligned count/accent grids into box-notation tables (or a circular cycle with `.circle`), with group boundaries, a legend, and an automatic spoken description.
@@ -121,6 +121,11 @@ index:
   chapter_labels: number # number: "Ch. 3" by build position | title: the number a chapter title starts with ("03 — …" → "Ch. 03"), else the title
 
 abc_renderer: auto     # EPUB music scores: auto | abcjs | abcm2ps | abc2svg | none
+abc_audio:             # EPUB: MIDI/MP3/AAC files next to the EPUB, linked below each score (default: off)
+  formats: [midi, mp3] # any of midi, mp3, aac
+  midi_renderer: auto  # auto | abc2midi | abcjs
+  synth: auto          # MP3/AAC from MIDI: auto | musescore | timidity | fluidsynth | command
+abc_player: true       # HTML website: playback controls below each score
 mermaid_renderer: auto # EPUB diagrams: auto | mermaid-js | mmdc | none
 fretboard_renderer: auto # EPUB fretboard.js: auto | fretboard-js | none
 fretdrom_renderer: auto  # EPUB Fretdrom: auto | fretdrom | none
@@ -215,6 +220,49 @@ Web readers render scores in the browser with abcjs. For EPUB, scores are render
 | `none`    | show the ABC source as text in EPUB                                         |
 
 Dependencies are checked before rendering; an explicitly chosen renderer that is unavailable fails the build with an install hint.
+
+#### Listening to scores
+
+In the HTML website every score gets a player bar below it (play/pause, restart, loop, progress and tempo), using abcjs's built-in synthesizer; notes are highlighted as they play. Set `abc_player: false` or pass `--no-abc-player` to leave it out.
+
+For EPUB, scores can be rendered to MIDI and then to MP3 or AAC with an external tool. The files are written to subfolders next to the EPUB and linked below each score:
+
+```text
+dist/
+├── my-book.epub
+└── audio/
+    ├── midi/ode-to-joy.mid
+    ├── mp3/ode-to-joy.mp3
+    └── aac/ode-to-joy.m4a      # AAC in an MP4 container
+```
+
+Files are named after the tune's `T:` title; a block with several `X:` tunes gets one file per tune (`name-1`, `name-2`, ...) and one row of links per tune. Each build replaces the files in the format folders it writes.
+
+```yaml
+abc_audio:
+  formats: [midi, mp3, aac]  # or the shorthand  abc_audio: midi,mp3
+  midi_renderer: auto        # auto | abc2midi | abcjs
+  synth: auto                # auto | musescore | timidity | fluidsynth | command
+  command: "mscore -o {output} {input}"  # with synth: command ({format} is mp3 or aac)
+  soundfont: /path/to/GeneralUser.sf2    # for fluidsynth (default: common system paths)
+  base_url: https://example.com/my-book/ # make links absolute
+```
+
+On the command line: `--abc-audio midi,mp3` (or `none`) and `--abc-synth musescore`.
+
+| Tool | Used for | Requirements |
+|------|----------|--------------|
+| `abc2midi`   | ABC → MIDI | `abc2midi` from abcMIDI on `PATH` (`apt install abcmidi`) |
+| `abcjs`      | ABC → MIDI | Playwright and Chrome/Chromium, as for the `abcjs` score renderer |
+| `musescore`  | MIDI → MP3/AAC | MuseScore's `mscore` / `musescore4` / ... on `PATH`; `ffmpeg` for AAC |
+| `timidity`   | MIDI → MP3/AAC | `timidity` and `ffmpeg` |
+| `fluidsynth` | MIDI → MP3/AAC | `fluidsynth`, `ffmpeg` and a General MIDI SoundFont |
+| `command`    | MIDI → MP3/AAC | any program; `{input}` is the MIDI file and `{output}` the file to write |
+
+With `auto`, a missing MIDI renderer leaves out the links, and a missing synthesizer keeps only the MIDI files, each with a warning. Explicitly chosen tools that are missing fail the build.
+
+> [!NOTE]
+> Links are relative to the EPUB file by default (`audio/mp3/ode-to-joy.mp3`). Reading systems resolve links inside the EPUB package, so most won't open these files when the EPUB is read on its own. Set `base_url` to where you publish the `audio/` folder so the links work in any reader.
 
 ### 8. Mermaid Diagrams
 ~~~markdown

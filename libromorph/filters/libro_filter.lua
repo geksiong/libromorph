@@ -41,6 +41,106 @@ do
   end
 end
 
+-- Links between chapter files ([see](02-intro.md#setup)) become links inside
+-- the built book. The builder writes a manifest of the book's chapters:
+-- <source path> TAB <web reader page> TAB <EPUB chapter anchor id>
+-- Web reader: one chapter per run, LIBROMORPH_CHAPTER_SOURCE names it.
+-- EPUB: all chapters in one run, each starting with a marker Div
+-- (class libromorph-chapter-start, source attribute) that the link pass removes.
+local chapter_links = {}
+do
+  local path = os.getenv("LIBROMORPH_CHAPTER_LINKS")
+  local f = path and io.open(path, "r")
+  if f then
+    for line in f:lines() do
+      local src, page, anchor = line:match("^([^\t]+)\t([^\t]*)\t([^\t]*)$")
+      if src then chapter_links[src] = { page = page, anchor = anchor } end
+    end
+    f:close()
+  end
+end
+
+-- Collapse "." and ".." segments of a "/"-separated path
+local function normalize_path(p)
+  local absolute = p:sub(1, 1) == "/"
+  local parts = {}
+  for seg in p:gmatch("[^/]+") do
+    if seg == ".." then
+      if #parts > 0 and parts[#parts] ~= ".." then table.remove(parts)
+      elseif not absolute then table.insert(parts, seg) end
+    elseif seg ~= "." then
+      table.insert(parts, seg)
+    end
+  end
+  return (absolute and "/" or "") .. table.concat(parts, "/")
+end
+
+local function url_decode(s)
+  return (s:gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end))
+end
+
+-- The chapter a link target points at, or nil for anything else
+local function chapter_link_target(target, source)
+  if not source or target:match("^[%a][%w+.-]*:") or target:match("^[#/]") then return nil end
+  local file, frag = target:match("^([^#?]*)[^#]*#?(.*)$")
+  if not file or not (file:lower():match("%.md$") or file:lower():match("%.markdown$")) then
+    return nil
+  end
+  local dir = source:match("^(.*)/[^/]*$") or "."
+  local info = chapter_links[normalize_path(dir .. "/" .. url_decode(file))]
+  if not info then return nil end
+  if is_epub then
+    return "#" .. (frag ~= "" and frag or info.anchor)
+  end
+  if chapter_links[source] ~= info then
+    return info.page .. (frag ~= "" and ("#" .. frag) or "")
+  end
+  return frag ~= "" and ("#" .. frag) or info.page
+end
+
+local function rewrite_links(block, source)
+  return pandoc.walk_block(block, {
+    Link = function(link)
+      local target = chapter_link_target(link.target, source)
+      if target then
+        link.target = target
+        return link
+      end
+    end
+  })
+end
+
+-- First filter pass: rewrite chapter links (and, for EPUB, place each
+-- chapter's start anchor right after its first heading, so it lands in the
+-- chapter's own file when Pandoc splits the book)
+local function resolve_chapter_links(doc)
+  if next(chapter_links) == nil then return nil end
+  local source = os.getenv("LIBROMORPH_CHAPTER_SOURCE")
+  local pending_anchor = nil
+  local out = {}
+  for _, block in ipairs(doc.blocks) do
+    if block.t == "Div" and block.classes:includes("libromorph-chapter-start") then
+      if pending_anchor then
+        table.insert(out, pandoc.Plain({ pandoc.Span({}, { id = pending_anchor }) }))
+      end
+      source = block.attributes.source
+      local info = source and chapter_links[source]
+      pending_anchor = info and info.anchor ~= "" and info.anchor or nil
+    else
+      table.insert(out, rewrite_links(block, source))
+      if pending_anchor and block.t == "Header" then
+        table.insert(out, pandoc.Plain({ pandoc.Span({}, { id = pending_anchor }) }))
+        pending_anchor = nil
+      end
+    end
+  end
+  if pending_anchor then
+    table.insert(out, pandoc.Plain({ pandoc.Span({}, { id = pending_anchor }) }))
+  end
+  doc.blocks = out
+  return doc
+end
+
 -- Helper: Convert inlines or blocks to plain text or HTML string
 local function stringify(x)
   return pandoc.utils.stringify(x)
@@ -1095,16 +1195,21 @@ function Div(div)
             end
           end
 
-          -- Convert the item content to HTML inline representation
-          local html_content = pandoc.write(pandoc.Pandoc(clean_item), 'html')
-          -- strip outer <p> or <plain>
-          html_content = html_content:gsub("^%s*<p>", ""):gsub("</p>%s*$", "")
-          local plain_text = stringify(clean_item)
+          -- Option content stays native inlines so Pandoc still processes it
+          -- (EPUB link targets, footnotes); only multi-block items become HTML
+          local content
+          if #clean_item == 1 and (clean_item[1].t == 'Plain' or clean_item[1].t == 'Para') then
+            content = clean_item[1].content
+          else
+            local html = pandoc.write(pandoc.Pandoc(clean_item), 'html')
+            html = html:gsub("^%s*<p>", ""):gsub("</p>%s*$", "")
+            content = pandoc.Inlines({ pandoc.RawInline('html', html) })
+          end
 
           table.insert(options, {
             index = idx,
-            text = plain_text,
-            html = html_content,
+            text = stringify(clean_item),
+            content = content,
             correct = is_correct
           })
         end
@@ -1116,23 +1221,32 @@ function Div(div)
       end
     end
 
-    local question_html = pandoc.write(pandoc.Pandoc(question_blocks), 'html')
-    local explanation_html = ""
-    if #explanation_blocks > 0 then
-      explanation_html = pandoc.write(pandoc.Pandoc(explanation_blocks), 'html')
-    else
-      explanation_html = "<p>Excellent work testing your understanding!</p>"
+    if #explanation_blocks == 0 then
+      explanation_blocks = { pandoc.Para({ pandoc.Str("Excellent work testing your understanding!") }) }
+    end
+
+    -- The quiz markup is raw HTML tags around native content, so Pandoc still
+    -- processes the question, options and explanation (EPUB link targets, footnotes)
+    local out = {}
+    local function raw(html) table.insert(out, pandoc.RawBlock('html', html)) end
+    local function blocks(list) for _, b in ipairs(list) do table.insert(out, b) end end
+    local function inline_row(open_html, inlines, close_html)
+      local row = pandoc.Inlines({ pandoc.RawInline('html', open_html) })
+      row:extend(inlines)
+      row:insert(pandoc.RawInline('html', close_html))
+      table.insert(out, pandoc.Plain(row))
     end
 
     local letters = {"A", "B", "C", "D", "E", "F", "G", "H"}
 
     if is_epub then
       -- EPUB output: Works cleanly with details/summary and accessible CSS
-      local out = {}
-      table.insert(out, string.format('<div class="quiz-card epub-quiz" id="%s">', quiz_id))
-      table.insert(out, string.format('  <div class="quiz-header"><span class="quiz-badge">📝 %s</span></div>', title))
-      table.insert(out, string.format('  <div class="quiz-question">%s</div>', question_html))
-      table.insert(out, '  <div class="quiz-options-list">')
+      raw(string.format('<div class="quiz-card epub-quiz" id="%s">', quiz_id))
+      raw(string.format('<div class="quiz-header"><span class="quiz-badge">📝 %s</span></div>', title))
+      raw('<div class="quiz-question">')
+      blocks(question_blocks)
+      raw('</div>')
+      raw('<div class="quiz-options-list">')
 
       local correct_label = ""
       for idx, opt in ipairs(options) do
@@ -1141,90 +1255,90 @@ function Div(div)
         if opt.correct then
           correct_label = string.format("Option %s: %s", ltr, opt.text)
         end
-        table.insert(out, string.format('    <div class="%s"><span class="quiz-opt-marker">(%s)</span> <span class="quiz-opt-text">%s</span></div>', cls, ltr, opt.html))
+        inline_row(string.format('<div class="%s"><span class="quiz-opt-marker">(%s)</span> <span class="quiz-opt-text">', cls, ltr),
+          opt.content, '</span></div>')
       end
-      table.insert(out, '  </div>')
+      raw('</div>')
 
-      table.insert(out, '  <details class="quiz-reveal">')
-      table.insert(out, '    <summary class="quiz-reveal-btn">🔍 Reveal Answer &amp; Explanation</summary>')
-      table.insert(out, '    <div class="quiz-explanation-box">')
+      raw('<details class="quiz-reveal">')
+      raw('<summary class="quiz-reveal-btn">🔍 Reveal Answer &amp; Explanation</summary>')
+      raw('<div class="quiz-explanation-box">')
       if correct_label ~= "" then
-        table.insert(out, string.format('      <div class="quiz-correct-answer"><strong>✓ %s</strong></div>', correct_label))
+        raw(string.format('<div class="quiz-correct-answer"><strong>✓ %s</strong></div>', html_escape(correct_label)))
       end
-      table.insert(out, string.format('      <div class="quiz-explanation-text">%s</div>', explanation_html))
-      table.insert(out, '    </div>')
-      table.insert(out, '  </details>')
-      table.insert(out, '</div>')
-
-      return pandoc.RawBlock('html', table.concat(out, "\n"))
+      raw('<div class="quiz-explanation-text">')
+      blocks(explanation_blocks)
+      raw('</div>')
+      raw('</div>')
+      raw('</details>')
+      raw('</div>')
     else
       -- HTML website output: Rich interactive JS-driven widget
-      local out = {}
-      table.insert(out, string.format('<div class="quiz-card interactive-quiz" id="%s" data-quiz-id="%s">', quiz_id, quiz_id))
-      table.insert(out, '  <div class="quiz-header">')
-      table.insert(out, '    <span class="quiz-icon">📝</span>')
-      table.insert(out, string.format('    <span class="quiz-badge">%s</span>', title))
-      table.insert(out, '  </div>')
-      table.insert(out, string.format('  <div class="quiz-question">%s</div>', question_html))
-      table.insert(out, '  <div class="quiz-options" role="radiogroup">')
+      raw(string.format('<div class="quiz-card interactive-quiz" id="%s" data-quiz-id="%s">', quiz_id, quiz_id))
+      raw('<div class="quiz-header">\n  <span class="quiz-icon">📝</span>\n' ..
+        string.format('  <span class="quiz-badge">%s</span>\n</div>', title))
+      raw('<div class="quiz-question">')
+      blocks(question_blocks)
+      raw('</div>')
+      raw('<div class="quiz-options" role="radiogroup">')
 
       for idx, opt in ipairs(options) do
         local ltr = letters[idx] or tostring(idx)
-        table.insert(out, string.format(
-          '    <button type="button" class="quiz-option-btn" data-correct="%s" data-index="%d">' ..
-          '<span class="quiz-opt-letter">%s</span><span class="quiz-opt-content">%s</span>' ..
-          '<span class="quiz-status-icon"></span></button>',
-          tostring(opt.correct), idx - 1, ltr, opt.html
-        ))
+        inline_row(string.format(
+          '<button type="button" class="quiz-option-btn" data-correct="%s" data-index="%d">' ..
+          '<span class="quiz-opt-letter">%s</span><span class="quiz-opt-content">',
+          tostring(opt.correct), idx - 1, ltr),
+          opt.content, '</span><span class="quiz-status-icon"></span></button>')
       end
-      table.insert(out, '  </div>')
+      raw('</div>')
 
-      table.insert(out, '  <div class="quiz-feedback" style="display: none;">')
-      table.insert(out, '    <div class="quiz-feedback-banner"></div>')
-      table.insert(out, string.format('    <div class="quiz-explanation-box">%s</div>', explanation_html))
-      table.insert(out, '  </div>')
+      raw('<div class="quiz-feedback" style="display: none;">')
+      raw('<div class="quiz-feedback-banner"></div>')
+      raw('<div class="quiz-explanation-box">')
+      blocks(explanation_blocks)
+      raw('</div>')
+      raw('</div>')
 
-      table.insert(out, '  <div class="quiz-footer">')
-      table.insert(out, '    <button type="button" class="quiz-retry-btn" style="display: none;">↺ Try Again</button>')
-      table.insert(out, '  </div>')
-      table.insert(out, '</div>')
-
-      return pandoc.RawBlock('html', table.concat(out, "\n"))
+      raw('<div class="quiz-footer">\n  <button type="button" class="quiz-retry-btn" style="display: none;">↺ Try Again</button>\n</div>')
+      raw('</div>')
     end
+
+    return out
   end
+
+  -- Writing-mode islands and callouts stay native Divs (not raw HTML) so
+  -- Pandoc still processes their content: EPUB link targets, footnotes, ids.
 
   -- 2. Check for Writing Mode Islands (vertical / horizontal)
   if div.classes:includes('vertical') or div.classes:includes('horizontal') then
     local mode_class = div.classes:includes('vertical') and 'vertical' or 'horizontal'
-    local inner_html = pandoc.write(pandoc.Pandoc(div.content), 'html')
-
-    local out = string.format(
-      '<div class="%s">\n%s\n</div>',
-      mode_class, inner_html
-    )
-    return pandoc.RawBlock('html', out)
+    return pandoc.Div(div.content, { class = mode_class })
   end
 
   -- 3. Check for Admonitions / Callouts
   for ctype, info in pairs(callout_types) do
     if div.classes:includes(ctype) then
+      -- Title and icon attributes are inserted as HTML, as before
       local custom_title = div.attributes.title or info.title
       local icon = div.attributes.icon or info.icon
-      local inner_html = pandoc.write(pandoc.Pandoc(div.content), 'html')
-
-      local out = string.format(
-        '<div class="callout callout-%s">\n' ..
-        '  <div class="callout-header">\n' ..
-        '    <span class="callout-icon">%s</span>\n' ..
-        '    <span class="callout-title">%s</span>\n' ..
-        '  </div>\n' ..
-        '  <div class="callout-content">\n%s\n  </div>\n' ..
-        '</div>',
-        ctype, icon, custom_title, inner_html
-      )
-      return pandoc.RawBlock('html', out)
+      local header = pandoc.Div({
+        pandoc.Plain({
+          pandoc.Span({ pandoc.RawInline('html', icon) }, { class = "callout-icon" }),
+          pandoc.Space(),
+          pandoc.Span({ pandoc.RawInline('html', custom_title) }, { class = "callout-title" }),
+        })
+      }, { class = "callout-header" })
+      return pandoc.Div({
+        header,
+        pandoc.Div(div.content, { class = "callout-content" }),
+      }, { class = "callout callout-" .. ctype })
     end
   end
 
   return div
 end
+
+return {
+  { Pandoc = resolve_chapter_links },
+  { Inlines = Inlines, CodeBlock = CodeBlock, Div = Div },
+}

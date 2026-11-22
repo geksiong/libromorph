@@ -3,6 +3,7 @@ tests/test_libromorph.py: Test suite covering filters, indexer, cover generator,
 """
 
 import os
+import re
 import shutil
 import tempfile
 import subprocess
@@ -118,6 +119,7 @@ def test_quiz_options_keep_leading_plain_text(fmt):
             assert res.returncode == 0
             with zipfile.ZipFile(epub_path) as z:
                 content = z.read("EPUB/text/ch001.xhtml").decode("utf-8")
+    content = re.sub(r"\s+", " ", content)  # Pandoc wraps long lines
     assert "Plain words here" in content
     assert "Correct plain <em>answer</em>" in content
     assert "math first" in content
@@ -698,3 +700,54 @@ def test_full_demo_book_build():
         assert os.path.exists(os.path.join(results["html"], "book-index.html"))
         assert os.path.exists(os.path.join(results["html"], "assets", "js", "abc.js"))
         assert os.path.exists(os.path.join(results["html"], "assets", "js", "mermaid-init.js"))
+
+
+def _write_linked_book(book_dir):
+    os.makedirs(os.path.join(book_dir, "part"))
+    with open(os.path.join(book_dir, "book.yaml"), "w", encoding="utf-8") as f:
+        f.write("title: Links\nchapters:\n  - 01-one.md\n  - part/02-two.md\n")
+    with open(os.path.join(book_dir, "01-one.md"), "w", encoding="utf-8") as f:
+        f.write("# One\n\n[two](part/02-two.md), [setup](./part/02-two.md#setup), "
+                "[web](https://example.com/x.md), [other](notes.md)\n\n"
+                "```\n[code](part/02-two.md)\n```\n\n"
+                "::: tip\nIn a callout: [tip](part/02-two.md#setup)\n:::\n\n"
+                "::: vertical\nVertical: [vert](part/02-two.md)\n:::\n\n"
+                "::: quiz\nAsk [qq](part/02-two.md#setup)?\n\n- [ ] Opt [qo](part/02-two.md)\n- [x] Yes\n\n"
+                "Explained [qe](part/02-two.md#setup).\n:::\n")
+    with open(os.path.join(book_dir, "part", "02-two.md"), "w", encoding="utf-8") as f:
+        f.write("# Two\n\n[one](../01-one.md), [here](02-two.md#setup)\n\n## Setup {#setup}\n")
+
+
+def test_chapter_links_become_book_links():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        book_dir = os.path.join(tmpdir, "book")
+        _write_linked_book(book_dir)
+        out = os.path.join(tmpdir, "out")
+        results = BookBuilder(BookConfig.load(book_dir), output_dir=out).build()
+
+        with open(os.path.join(results["html"], "chapter-01-01-one.html"), encoding="utf-8") as f:
+            one = f.read()
+        with open(os.path.join(results["html"], "chapter-02-02-two.html"), encoding="utf-8") as f:
+            two = f.read()
+        assert 'href=\"chapter-02-02-two.html\"' in one
+        assert 'href=\"chapter-02-02-two.html#setup\"' in one
+        assert 'href="https://example.com/x.md"' in one
+        assert 'href="notes.md"' in one
+        assert "[code](part/02-two.md)" in one
+        assert 'href=\"chapter-01-01-one.html\"' in two
+        assert 'href=\"#setup\"' in two
+
+        with zipfile.ZipFile(results["epub"]) as z:
+            text = "".join(z.read(n).decode("utf-8") for n in z.namelist()
+                           if n.startswith("EPUB/text/ch"))
+        assert 'href="ch002.xhtml#libromorph-chapter-2"' in text
+        assert 'href="ch002.xhtml#setup"' in text
+        assert 'href="ch001.xhtml#libromorph-chapter-1"' in text
+        assert 'libromorph-chapter-start' not in text
+        # Callouts and writing-mode islands stay native, so EPUB links inside resolve too
+        assert re.search(r'class="callout-content">\s*<p>In a callout: <a href="ch002.xhtml#setup"', text)
+        assert re.search(r'<div class="vertical">\s*<p>Vertical: <a\s+href="ch002.xhtml#libromorph-chapter-2"', text)
+        # Quiz question, options and explanation too
+        assert re.search(r'Ask <a\s+href="ch002.xhtml#setup"', text)
+        assert re.search(r'Opt <a\s+href="ch002.xhtml#libromorph-chapter-2"', text)
+        assert re.search(r'Explained <a\s+href="ch002.xhtml#setup"', text)

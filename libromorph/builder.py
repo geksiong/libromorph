@@ -81,6 +81,23 @@ class BookBuilder:
             return f"Ch. {m.group(1)}" if m else ch.title
         return f"Ch. {ch.number}"
 
+    @staticmethod
+    def _chapter_source(ch) -> str:
+        """Normalized absolute path of a chapter file, as the Lua filter resolves links."""
+        return os.path.normpath(os.path.abspath(ch.file_path)).replace(os.sep, "/")
+
+    @staticmethod
+    def _chapter_anchor(ch) -> str:
+        """EPUB anchor at the start of a chapter, the target of links to the whole file."""
+        return f"libromorph-chapter-{ch.number}"
+
+    def _write_chapter_links(self, path: str) -> str:
+        """Writes the chapter manifest the Lua filter uses to rewrite links to .md files."""
+        with open(path, "w", encoding="utf-8") as f:
+            for ch in self.config.chapters:
+                f.write(f"{self._chapter_source(ch)}\t{ch.html_filename}\t{self._chapter_anchor(ch)}\n")
+        return path
+
     def _ensure_cover(self) -> str:
         """Ensures a valid cover image exists, auto-generating one if missing."""
         if self.config.cover and os.path.exists(self.config.cover):
@@ -175,11 +192,14 @@ class BookBuilder:
         with tempfile.TemporaryDirectory() as tmpdir:
             temp_files = []
 
-            # Write preprocessed chapters
+            # Write preprocessed chapters, each starting with a marker the Lua
+            # filter uses to resolve links to other chapter files
             for idx, (ch, transformed_md) in enumerate(processed_chapters):
                 tmp_ch_path = os.path.join(tmpdir, f"ch_{idx:03d}_{ch.stem}.md")
+                source_attr = self._chapter_source(ch).replace("\\", "\\\\").replace('"', '\\"')
+                marker = f'::: {{.libromorph-chapter-start source="{source_attr}"}}\n:::\n\n'
                 with open(tmp_ch_path, "w", encoding="utf-8") as f:
-                    f.write(transformed_md)
+                    f.write(marker + transformed_md)
                 temp_files.append(tmp_ch_path)
 
             # If index is enabled, generate index markdown for EPUB (internal links)
@@ -205,6 +225,8 @@ class BookBuilder:
 
             # Pre-render music scores and diagrams to SVG for the Lua filter to embed
             pandoc_env = dict(os.environ)
+            pandoc_env["LIBROMORPH_CHAPTER_LINKS"] = self._write_chapter_links(
+                os.path.join(tmpdir, "chapter-links.tsv"))
             for name, render, renderer, texts, env_var in svg_jobs:
                 svg_dir = os.path.join(tmpdir, f"{name}-svg")
                 try:
@@ -304,38 +326,45 @@ class BookBuilder:
 
         has_index = self.config.index_enabled and bool(self.indexer.entries)
         pandoc_env = dict(os.environ, LIBROMORPH_ABC_PLAYER="1" if self.config.abc_player else "0")
+        links_tmpdir = tempfile.TemporaryDirectory()
+        pandoc_env["LIBROMORPH_CHAPTER_LINKS"] = self._write_chapter_links(
+            os.path.join(links_tmpdir.name, "chapter-links.tsv"))
 
-        # Render each chapter
-        total_chapters = len(processed_chapters)
-        for i, (ch, transformed_md) in enumerate(processed_chapters):
-            # Run pandoc to convert markdown to HTML fragment
-            cmd = [
-                "pandoc",
-                "-f", "markdown",
-                "-t", "html",
-                f"--lua-filter={lua_filter}",
-                "--mathjax",
-            ]
-            res = subprocess.run(cmd, input=transformed_md, capture_output=True, text=True, env=pandoc_env)
-            if res.returncode != 0:
-                raise BuildError(f"Pandoc HTML chapter render failed for {ch.filename}:\n{res.stderr}")
+        try:
+            # Render each chapter
+            total_chapters = len(processed_chapters)
+            for i, (ch, transformed_md) in enumerate(processed_chapters):
+                # Run pandoc to convert markdown to HTML fragment
+                cmd = [
+                    "pandoc",
+                    "-f", "markdown",
+                    "-t", "html",
+                    f"--lua-filter={lua_filter}",
+                    "--mathjax",
+                ]
+                ch_env = dict(pandoc_env, LIBROMORPH_CHAPTER_SOURCE=self._chapter_source(ch))
+                res = subprocess.run(cmd, input=transformed_md, capture_output=True, text=True, env=ch_env)
+                if res.returncode != 0:
+                    raise BuildError(f"Pandoc HTML chapter render failed for {ch.filename}:\n{res.stderr}")
 
-            body_html = res.stdout
-            prev_ch = processed_chapters[i - 1][0] if i > 0 else None
-            next_ch = processed_chapters[i + 1][0] if i < total_chapters - 1 else None
+                body_html = res.stdout
+                prev_ch = processed_chapters[i - 1][0] if i > 0 else None
+                next_ch = processed_chapters[i + 1][0] if i < total_chapters - 1 else None
 
-            rendered_page = chapter_template.render(
-                config=self.config,
-                chapters=self.config.chapters,
-                current_chapter=ch,
-                prev_chapter=prev_ch,
-                next_chapter=next_ch,
-                content=body_html,
-                has_index=has_index
-            )
+                rendered_page = chapter_template.render(
+                    config=self.config,
+                    chapters=self.config.chapters,
+                    current_chapter=ch,
+                    prev_chapter=prev_ch,
+                    next_chapter=next_ch,
+                    content=body_html,
+                    has_index=has_index
+                )
 
-            with open(os.path.join(html_out_dir, ch.html_filename), "w", encoding="utf-8") as f:
-                f.write(rendered_page)
+                with open(os.path.join(html_out_dir, ch.html_filename), "w", encoding="utf-8") as f:
+                    f.write(rendered_page)
+        finally:
+            links_tmpdir.cleanup()
 
         # Render Alphabetical Index page if index is enabled
         if has_index:

@@ -264,6 +264,19 @@ With `auto`, a missing MIDI renderer leaves out the links, and a missing synthes
 > [!NOTE]
 > Links are relative to the EPUB file by default (`audio/mp3/ode-to-joy.mp3`). Reading systems resolve links inside the EPUB package, so most won't open these files when the EPUB is read on its own. Set `base_url` to where you publish the `audio/` folder so the links work in any reader.
 
+Instruments, clicks and count-ins come from `%%MIDI` directives in each tune's header (before `K:`):
+
+```abc
+%%MIDI program 24                          % nylon-string guitar (General MIDI, 0-based)
+%%MIDI chordvol 0                          % silence the backing abcjs generates from "chord" symbols
+%%MIDI bassvol 0
+%%MIDI drum dddd 76 77 77 77 90 60 60 60   % one bar of clicks: pattern, drum notes, velocities
+%%MIDI drumon                              % clicks under the music
+%%MIDI drumintro 1                         % bars of the drum pattern before the tune (count-in)
+```
+
+With the `abcjs` MIDI renderer, the count-in uses the drum pattern in effect when the music starts, so it has the same notes and volume as the clicks under the music.
+
 ### 8. Mermaid Diagrams
 ~~~markdown
 ```{.mermaid alt="Order flow: cart to checkout to confirmation"}

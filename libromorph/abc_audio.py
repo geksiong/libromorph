@@ -261,9 +261,16 @@ def tune_titles(abc_text: str) -> List[str]:
 # MIDI renderers: each takes a list of ABC texts and returns, per text, the MIDI bytes of each tune
 # ---------------------------------------------------------------------------
 
+# abcjs only makes a count-in when `drumIntro` is passed as an option, so the
+# abc2midi directive `%%MIDI drumintro N` (N bars of the current drum pattern
+# before the tune) is read from each tune's own text and passed through.
 _ABCJS_MIDI_JS = """(texts) => texts.map((abc) => {
-    return ABCJS.parseOnly(abc).map((tune) => {
-        const midi = ABCJS.synth.getMidiFile(tune, { midiOutputType: "binary" });
+    const sources = abc.split(/^(?=X:)/m).filter((part) => /^X:/.test(part));
+    return ABCJS.parseOnly(abc).map((tune, i) => {
+        const options = { midiOutputType: "binary" };
+        const intro = (sources[i] || abc).match(/^%%MIDI\\s+drumintro\\s+(\\d+)/m);
+        if (intro) options.drumIntro = parseInt(intro[1], 10);
+        const midi = ABCJS.synth.getMidiFile(tune, options);
         let s = "";
         for (let i = 0; i < midi.length; i++) s += String.fromCharCode(midi[i]);
         return btoa(s);

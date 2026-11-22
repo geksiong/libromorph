@@ -15,7 +15,7 @@ from .config import BookConfig, ChapterInfo
 from .indexer import BookIndexer
 from .cover import generate_cover_image
 from . import abc_render, abc_audio, mermaid_render, fretboard_render
-from .render_utils import RenderError
+from .render_utils import RenderError, content_hash, extract_blocks_in_order
 
 
 PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -99,8 +99,9 @@ class BookBuilder:
         return path
 
     @staticmethod
-    def _audio_prefixes(processed_chapters: List[tuple]) -> Dict[str, str]:
-        """Chapter-and-track prefixes for audio file names, keyed by ABC text.
+    def _audio_prefixes(chapter_blocks: List[tuple]) -> Dict[str, str]:
+        """Chapter-and-track prefixes for audio file names, keyed by block text
+        (scores and rhythm grids with audio, numbered together in page order).
 
         The chapter number comes from the chapter's file name when it has one
         (05-TANGOS.md, ADVANCED-03-..., BL-05-...), otherwise from its position in
@@ -108,11 +109,11 @@ class BookBuilder:
         appears again later keeps the number of its first appearance.
         """
         prefixes: Dict[str, str] = {}
-        for ch, md in processed_chapters:
+        for ch, texts in chapter_blocks:
             m = re.search(r"\d+", ch.filename)
             chapter = int(m.group()) if m else ch.number
             track = 0
-            for text in abc_render.extract_abc_blocks(md):
+            for text in texts:
                 if text not in prefixes:
                     track += 1
                     prefixes[text] = f"{chapter:02d}-{track:02d}"
@@ -200,7 +201,24 @@ class BookBuilder:
                     renderer = resolve(getattr(self.config, config_attr)) if texts else None
                     if renderer:
                         svg_jobs.append((name, render, renderer, texts, env_var))
-                abc_texts = [t for _, md in processed_chapters for t in abc_render.extract_abc_blocks(md)]
+                # Scores, and rhythm grids that ask for audio (tempo=), in page order
+                chapter_blocks, grid_abc = [], {}
+                for ch, md in processed_chapters:
+                    texts = []
+                    for cls, text, attrs in extract_blocks_in_order(md, ["abc", "rhythm-grid"]):
+                        if cls == "abc":
+                            texts.append(text)
+                            continue
+                        if not self.config.abc_audio_formats:
+                            continue
+                        abc, problem = abc_audio.rhythm_grid_to_abc(text, attrs)
+                        if problem:
+                            print(f"[LibroMorph] Warning: no audio for rhythm grid in {ch.filename}: {problem}")
+                        if abc:
+                            grid_abc[text] = abc
+                            texts.append(text)
+                    chapter_blocks.append((ch, texts))
+                abc_texts = [t for _, texts in chapter_blocks for t in texts if t not in grid_abc]
                 audio_plan = abc_audio.resolve_plan(
                     self.config.abc_audio_formats,
                     midi_renderer=self.config.abc_midi_renderer,
@@ -208,11 +226,13 @@ class BookBuilder:
                     command=self.config.abc_synth_command,
                     soundfont=self.config.abc_soundfont,
                     base_url=self.config.abc_audio_base_url,
-                ) if abc_texts else None
+                ) if abc_texts or grid_abc else None
             except RenderError as e:
                 raise BuildError(str(e))
-            prefixes = self._audio_prefixes(processed_chapters) if self.config.abc_audio_numbering else None
-            audio_job = (audio_plan, abc_texts, prefixes) if audio_plan else None
+            prefixes = self._audio_prefixes(chapter_blocks) if audio_plan and self.config.abc_audio_numbering else None
+            if prefixes:
+                prefixes.update({abc: prefixes[grid] for grid, abc in grid_abc.items() if grid in prefixes})
+            audio_job = (audio_plan, abc_texts + list(grid_abc.values()), prefixes, grid_abc) if audio_plan else None
             epub_path = self._build_epub(processed_chapters, cover_image, svg_jobs, audio_job)
             results["epub"] = epub_path
 
@@ -279,13 +299,17 @@ class BookBuilder:
 
             # Render scores to MIDI/audio files next to the EPUB, linked below each score
             if audio_job:
-                plan, abc_texts, prefixes = audio_job
+                plan, abc_texts, prefixes, grid_abc = audio_job
                 try:
                     audio = abc_audio.render_abc_audio(plan, abc_texts, os.path.dirname(epub_out),
                                                        subdir=self.config.abc_audio_folder,
                                                        prefixes=prefixes)
                 except RenderError as e:
                     raise BuildError(str(e))
+                # Grid audio is looked up by the grid's own text, not the generated ABC
+                for grid, abc in grid_abc.items():
+                    if content_hash(abc) in audio:
+                        audio[content_hash(grid)] = audio.pop(content_hash(abc))
                 manifest = os.path.join(tmpdir, "abc-audio.tsv")
                 abc_audio.write_manifest(manifest, audio, plan.base_url)
                 pandoc_env[abc_audio.MANIFEST_ENV_VAR] = manifest

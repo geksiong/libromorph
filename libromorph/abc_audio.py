@@ -312,6 +312,171 @@ def expand_play_order(abc_text: str) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Rhythm grids to audio
+# ---------------------------------------------------------------------------
+#
+# A ```rhythm-grid block with a `tempo` attribute also gets audio: it is turned
+# into a percussion ABC tune and rendered like any score. The grid is read
+# exactly as the Lua filter draws it (header counts, rows matched to columns
+# by character position); X, x and o cells become handclaps at three levels.
+#
+#   tempo=80          numbered counts per minute (required for audio)
+#   play="Map A"      rows to sound, comma separated (default: every row with X, x or o)
+#   repeat=4          cycles of each group (default 4)
+#   count-in=6        counts of woodblock before the claps (default: the second
+#                     half of the cycle, or the whole cycle if it has four counts
+#                     or fewer), so the entry comes on the cycle's first count
+#
+# The woodblock keeps going under the claps as a practice click: high on every
+# count named like the first header count, low on the other counts.
+
+GRID_CLAP = 39                                   # General MIDI hand clap
+# X and x sit 13 dB apart: MuseScore's clap only changes about 2 dB between ff and mf
+GRID_DYNAMICS = {"X": "!fff!", "x": "!p!", "o": "!pp!"}
+GRID_COUNT_IN = (76, 77)                         # hi / low wood block
+_UNITS_PER_BEAT = 12                             # L:1/48, so a quarter note is 12 units
+
+
+def _grid_tokens(line: str, start: int):
+    tokens, cur, s = [], None, 0
+    for i in range(start, len(line) + 1):
+        c = line[i] if i < len(line) else " "
+        if c in " \t|":
+            if cur is not None:
+                tokens.append((cur, s, i - 1))
+                cur = None
+        else:
+            if cur is None:
+                cur, s = "", i
+            cur += c
+    return tokens
+
+
+def parse_rhythm_grid(text: str):
+    """(header columns, rows) as the Lua filter reads them: columns are
+    (text, start, end) and each row is (label, {column index: cell text})."""
+    header, rows = None, []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        colon = line.find(":")
+        label = line[:colon].strip() if colon > 0 else ""
+        if not label or not label[0].isalpha():
+            raise ValueError(f"line without a 'Label:' prefix: {line}")
+        tokens = _grid_tokens(line, colon + 1)
+        if header is None:
+            if not tokens:
+                raise ValueError("the header row has no counts")
+            header = tokens
+            continue
+        last_end = header[-1][2]
+        cells = {}
+        for tok, s, e in tokens:
+            if s > last_end + 1:
+                continue                         # a note past the last column
+            ci = next((i for i, (_, cs, ce) in enumerate(header) if s <= ce and e >= cs), None)
+            if ci is None:
+                ci = min(range(len(header)), key=lambda i: abs((s + e) / 2 - (header[i][1] + header[i][2]) / 2))
+            if ci in cells:
+                if cells[ci] == ".":
+                    cells[ci] = tok
+                elif tok != ".":
+                    cells[ci] += " " + tok
+            else:
+                cells[ci] = tok
+        rows.append((label, cells))
+    if header is None or not rows:
+        raise ValueError("empty grid" if header is None else "no rows below the header")
+    return header, rows
+
+
+def _abc_drum(note: int) -> str:
+    name = ["C", "^C", "D", "^D", "E", "F", "^F", "G", "^G", "A", "^A", "B"][note % 12]
+    octave = note // 12 - 1
+    if octave >= 5:
+        return name.lower() + "'" * (octave - 5)
+    return name + "," * (4 - octave)
+
+
+def rhythm_grid_to_abc(text: str, attrs: Dict[str, str]) -> Tuple[Optional[str], Optional[str]]:
+    """(ABC tune, None), or (None, reason) when the grid asks for audio but
+    cannot have it, or (None, None) when it has no `tempo` attribute."""
+    if not attrs.get("tempo"):
+        return None, None
+    try:
+        tempo = float(attrs["tempo"])
+        repeat = int(attrs.get("repeat", 4))
+        header, rows = parse_rhythm_grid(text)
+    except ValueError as e:
+        return None, str(e)
+
+    # Column lengths: each numbered count is one beat, shared equally with the
+    # unnumbered columns after it (1 & 2 &, 1 e & a, ...)
+    beats, current = [], None
+    for i, (col, _, _) in enumerate(header):
+        if col[0].isdigit() or current is None:
+            current = [i]
+            beats.append(current)
+        else:
+            current.append(i)
+    lengths, beat_starts = {}, set()
+    for group in beats:
+        if _UNITS_PER_BEAT % len(group):
+            return None, f"cannot divide a beat into {len(group)} columns"
+        beat_starts.add(group[0])
+        for i in group:
+            lengths[i] = _UNITS_PER_BEAT // len(group)
+
+    # play= picks rows: commas sound together, semicolons play groups in turn
+    by_label = {label.lower(): (label, cells) for label, cells in rows}
+    if attrs.get("play"):
+        groups = [[w.strip().lower() for w in g.split(",") if w.strip()] for g in attrs["play"].split(";")]
+        missing = [w for g in groups for w in g if w not in by_label]
+        if missing:
+            return None, f"play= names rows not in the grid: {', '.join(missing)}"
+        groups = [[by_label[w] for w in g] for g in groups if g]
+    else:
+        groups = [[(label, cells) for label, cells in rows if any(c in GRID_DYNAMICS for c in cells.values())]]
+    if not any(groups):
+        return None, "no rows with X, x or o to play"
+
+    cycle = sum(lengths.values())
+    first = header[beats[0][0]][0]
+
+    def click(i):
+        if i not in beat_starts:
+            return f"z{lengths[i]}"
+        hi = header[i][0] == first                       # every count named like the first
+        return f"{'!mf!' if hi else '!mp!'}{_abc_drum(GRID_COUNT_IN[0 if hi else 1])}{lengths[i]}"
+
+    try:
+        lead = int(attrs["count-in"]) if attrs.get("count-in") else (len(beats) - len(beats) // 2 if len(beats) > 4 else len(beats))
+    except ValueError:
+        return None, f"count-in must be a number of counts, not {attrs['count-in']!r}"
+    lead = max(0, min(lead, len(beats)))
+    lead_cols = [i for group in beats[len(beats) - lead:] for i in group]
+    lead_len = sum(lengths[i] for i in lead_cols)
+
+    def pattern(cells):
+        return " ".join(f"{GRID_DYNAMICS[cells[i]]}{_abc_drum(GRID_CLAP)}{lengths[i]}"
+                        if cells.get(i) in GRID_DYNAMICS else f"z{lengths[i]}" for i in range(len(header)))
+
+    rest = f"z{cycle}"
+    sections = len(groups) * repeat
+    clicks = " ".join(click(i) for i in range(len(header)))
+    voices = [(g, cells) for g, group in enumerate(groups) for _, cells in group]
+    title = attrs.get("title") or " then ".join(", ".join(label for label, _ in group) for group in groups)
+    names = " ".join(f"V{n}" for n in range(len(voices) + 1))
+    lead_in = (" ".join(click(i) for i in lead_cols) + " | ") if lead_cols else ""
+    lines = ["X:1", f"T:{title}", "M:none", "L:1/48", f"Q:1/4={tempo:g}", f"%%score ({names})", "K:C",
+             "V:V0", "%%MIDI channel 10", lead_in + " | ".join([clicks] * sections) + " |]"]
+    for n, (g, cells) in enumerate(voices, 1):
+        bars = [pattern(cells) if h == g else rest for h in range(len(groups)) for _ in range(repeat)]
+        lines += [f"V:V{n}", "%%MIDI channel 10", (f"z{lead_len} | " if lead_len else "") + " | ".join(bars) + " |]"]
+    return "\n".join(lines) + "\n", None
+
+
+# ---------------------------------------------------------------------------
 # MIDI renderers: each takes a list of ABC texts and returns, per text, the MIDI bytes of each tune
 # ---------------------------------------------------------------------------
 

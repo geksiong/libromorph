@@ -1058,6 +1058,8 @@ local function rhythm_grid_block(block)
   end
   local title = block.attributes["title"]
   local caption = title and ('<p class="rg-title">' .. html_escape(title) .. '</p>') or ""
+  -- Audio rendered from grids with a tempo= attribute (EPUB only, like scores)
+  local links = is_epub and abc_audio_links(block.text) or ""
 
   if block.classes:includes('circle') then
     if is_epub then
@@ -1068,6 +1070,7 @@ local function rhythm_grid_block(block)
       if title then blocks[#blocks + 1] = pandoc.RawBlock('html', caption) end
       blocks[#blocks + 1] = pandoc.Plain({ pandoc.Image({ pandoc.Str(rg_description(grid)) }, path, "",
         pandoc.Attr("", { "rg-circle-img" })) })
+      if links ~= "" then blocks[#blocks + 1] = pandoc.RawBlock('html', links) end
       return pandoc.Div(blocks, pandoc.Attr(block_id, { "rhythm-grid", "rhythm-grid-circle" }))
     end
     return pandoc.RawBlock('html', string.format(
@@ -1077,8 +1080,8 @@ local function rhythm_grid_block(block)
 
   local tbl, used = rhythm_grid_table(grid)
   return pandoc.RawBlock('html', string.format(
-    '<div class="rhythm-grid" id="%s" role="group" aria-label="%s">%s<div class="rg-scroll">%s</div>%s</div>',
-    block_id, html_escape(rg_description(grid)), caption, tbl, rg_legend(used)))
+    '<div class="rhythm-grid" id="%s" role="group" aria-label="%s">%s<div class="rg-scroll">%s</div>%s%s</div>',
+    block_id, html_escape(rg_description(grid)), caption, tbl, rg_legend(used), links))
 end
 
 -- Fretboard.js uses JSON; Fretdrom uses its native JSON5 input.

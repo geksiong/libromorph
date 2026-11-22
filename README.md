@@ -344,6 +344,25 @@ Guitar:   .  F  . | E  -  - | .  . | .  . | .  .
 
 Grids are HTML tables in both web readers and EPUB, so they reflow and work on e-ink; circles are SVG. Each grid gets a generated description ("Map A: strong on 12, 3, 6, 8, 10") for screen readers. A block that cannot be parsed is shown as source text with the error message, and the build prints a warning.
 
+#### Rhythm grid audio
+
+When `abc_audio` is on, a grid with a `tempo` attribute also gets MIDI/audio files, linked below it in the EPUB like a score's:
+
+~~~markdown
+```{.rhythm-grid tempo=100 play="Map A; Map B" repeat=4}
+Count:   12  1  2 | 3  4  5 | 6  7 | 8  9 |10 11
+Map A:    X  .  . | X  .  . | X  . | X  . | X  .
+Map B:    X  .  . | X  .  . | .  X | X  . | X  .
+```
+~~~
+
+- `tempo` (required for audio): numbered counts per minute. Unnumbered header columns (`&`, `e`, `a`) split their count evenly.
+- `play` (optional): the rows to sound. Commas sound together (`play="Person A, Person B"`); semicolons play groups one after another (`"Map A; Map B"`). By default every row with `X`, `x` or `o` sounds; text-only rows never do.
+- `repeat` (optional, default 4): cycles of each group.
+- `count-in` (optional): counts of woodblock before the claps. By default the second half of the cycle (the whole cycle when it has four counts or fewer), so a twelve-count grid shown from 1 counts in on 7–12 and one shown from 12 counts in on 6–11, entering on the cycle's first count.
+- The woodblock keeps going under the claps as a practice click: high on every count named like the first header count, low on the others.
+- `X`, `x` and `o` are General MIDI hand claps at `!fff!`, `!p!` and `!pp!`. The levels are far apart on purpose: synthesizers such as MuseScore change a clap's level by only a few decibels between neighbouring dynamics.
+
 ### 11. Fretboard Diagrams
 
 Use `fretboard` with JSON to let [fretboard.js](https://moonwave99.github.io/fretboard.js/) calculate a scale across the neck:

@@ -110,6 +110,34 @@ def _walk_code_blocks(node, cls: str, found: List[str]):
             _walk_code_blocks(v, cls, found)
 
 
+def _walk_blocks_in_order(node, classes, found):
+    if isinstance(node, dict):
+        if node.get("t") == "CodeBlock":
+            (_, block_classes, attrs), text = node["c"]
+            match = next((c for c in classes if c in block_classes), None)
+            if match:
+                found.append((match, text, dict(attrs)))
+            return
+        for v in node.values():
+            _walk_blocks_in_order(v, classes, found)
+    elif isinstance(node, list):
+        for v in node:
+            _walk_blocks_in_order(v, classes, found)
+
+
+def extract_blocks_in_order(markdown: str, classes: List[str]) -> List[tuple]:
+    """(class, text, attributes) of every fenced block with one of `classes`, in document order."""
+    if not any(c in markdown for c in classes):
+        return []
+    res = subprocess.run(["pandoc", "-f", "markdown", "-t", "json"],
+                         input=markdown, capture_output=True, text=True)
+    if res.returncode != 0:
+        raise RenderError(f"Pandoc failed while scanning for {', '.join(classes)} blocks:\n{res.stderr}")
+    found: List[tuple] = []
+    _walk_blocks_in_order(json.loads(res.stdout).get("blocks", []), classes, found)
+    return found
+
+
 def extract_code_blocks(markdown: str, cls: str) -> List[str]:
     """Returns the text of every fenced block with class `cls`, exactly as Pandoc parses it."""
     if cls not in markdown:

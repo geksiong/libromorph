@@ -246,6 +246,7 @@ abc_audio:
   command: "mscore -o {output} {input}"  # with synth: command ({format} is mp3 or aac)
   soundfont: /path/to/GeneralUser.sf2    # for fluidsynth (default: common system paths)
   base_url: https://example.com/my-book/ # make links absolute
+  numbering: true            # name files by chapter and track: 05-02-first-tangos-melody.mp3
 ```
 
 On the command line: `--abc-audio midi,mp3` (or `none`) and `--abc-synth musescore`.

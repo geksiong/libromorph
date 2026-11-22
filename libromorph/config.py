@@ -53,6 +53,7 @@ class BookConfig:
     abc_synth_command: Optional[str] = None
     abc_soundfont: Optional[str] = None
     abc_audio_base_url: str = ""
+    abc_audio_numbering: bool = False
     abc_player: bool = True
     chapters: List[ChapterInfo] = field(default_factory=list)
 
@@ -150,6 +151,8 @@ class BookConfig:
         if abc_soundfont and not os.path.isabs(abc_soundfont):
             abc_soundfont = os.path.join(book_dir, abc_soundfont)
         abc_audio_base_url = str(audio_conf.get("base_url") or "")
+        # numbering: prefix audio file names with chapter and track ("05-02-title.mp3")
+        abc_audio_numbering = bool(audio_conf.get("numbering", False))
         abc_player = bool(data.get("abc_player", True))
 
         # Discover chapters
@@ -228,6 +231,7 @@ class BookConfig:
             abc_synth_command=abc_synth_command,
             abc_soundfont=abc_soundfont,
             abc_audio_base_url=abc_audio_base_url,
+            abc_audio_numbering=abc_audio_numbering,
             abc_player=abc_player,
             chapters=chapters
         )

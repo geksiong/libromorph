@@ -98,6 +98,26 @@ class BookBuilder:
                 f.write(f"{self._chapter_source(ch)}\t{ch.html_filename}\t{self._chapter_anchor(ch)}\n")
         return path
 
+    @staticmethod
+    def _audio_prefixes(processed_chapters: List[tuple]) -> Dict[str, str]:
+        """Chapter-and-track prefixes for audio file names, keyed by ABC text.
+
+        The chapter number comes from the chapter's file name when it has one
+        (05-TANGOS.md, ADVANCED-03-..., BL-05-...), otherwise from its position in
+        the book. Tracks count the chapter's distinct scores in order; a score that
+        appears again later keeps the number of its first appearance.
+        """
+        prefixes: Dict[str, str] = {}
+        for ch, md in processed_chapters:
+            m = re.search(r"\d+", ch.filename)
+            chapter = int(m.group()) if m else ch.number
+            track = 0
+            for text in abc_render.extract_abc_blocks(md):
+                if text not in prefixes:
+                    track += 1
+                    prefixes[text] = f"{chapter:02d}-{track:02d}"
+        return prefixes
+
     def _ensure_cover(self) -> str:
         """Ensures a valid cover image exists, auto-generating one if missing."""
         if self.config.cover and os.path.exists(self.config.cover):
@@ -170,7 +190,8 @@ class BookBuilder:
                 ) if abc_texts else None
             except RenderError as e:
                 raise BuildError(str(e))
-            audio_job = (audio_plan, abc_texts) if audio_plan else None
+            prefixes = self._audio_prefixes(processed_chapters) if self.config.abc_audio_numbering else None
+            audio_job = (audio_plan, abc_texts, prefixes) if audio_plan else None
             epub_path = self._build_epub(processed_chapters, cover_image, svg_jobs, audio_job)
             results["epub"] = epub_path
 
@@ -237,9 +258,10 @@ class BookBuilder:
 
             # Render scores to MIDI/audio files next to the EPUB, linked below each score
             if audio_job:
-                plan, abc_texts = audio_job
+                plan, abc_texts, prefixes = audio_job
                 try:
-                    audio = abc_audio.render_abc_audio(plan, abc_texts, os.path.dirname(epub_out))
+                    audio = abc_audio.render_abc_audio(plan, abc_texts, os.path.dirname(epub_out),
+                                                       prefixes=prefixes)
                 except RenderError as e:
                     raise BuildError(str(e))
                 manifest = os.path.join(tmpdir, "abc-audio.tsv")

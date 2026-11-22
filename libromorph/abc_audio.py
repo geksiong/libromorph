@@ -257,6 +257,60 @@ def tune_titles(abc_text: str) -> List[str]:
     return [t or "" for t in titles] or [""]
 
 
+def _parse_play_order(order: str) -> List[str]:
+    """'AAAA', 'A4', 'A2B', '(AB)2' -> list of part letters ('.' and spaces ignored)."""
+    out: List[str] = []
+    i, s = 0, re.sub(r"[\s.]", "", order)
+    while i < len(s):
+        if s[i] == "(":
+            j = s.index(")", i)
+            group, i = _parse_play_order(s[i + 1:j]), j + 1
+        else:
+            group, i = [s[i]], i + 1
+        m = re.match(r"\d+", s[i:])
+        count = int(m.group()) if m else 1
+        i += len(m.group()) if m else 0
+        out += group * count
+    return out
+
+
+def expand_play_order(abc_text: str) -> str:
+    """
+    Unrolls the ABC play order for MIDI. A `P:` line in a tune's header gives the
+    order (`P:AAAA`, `P:A4`, `P:(AB)2`), and `P:` lines in the body start the
+    named sections. abcjs ignores the header play order, so the sections are
+    written out in that order before the MIDI is made; the printed score keeps
+    the original text. Tunes without a header `P:` are returned unchanged.
+    """
+    tunes = re.split(r"(?m)^(?=X:)", abc_text)
+    out = []
+    for tune in tunes:
+        lines = tune.split("\n")
+        k = next((i for i, line in enumerate(lines) if line.startswith("K:")), None)
+        order_line = next((line for line in lines[:k or 0] if line.startswith("P:")), None)
+        if k is None or order_line is None:
+            out.append(tune)
+            continue
+        preamble, sections, current = [], {}, None
+        for line in lines[k + 1:]:
+            m = re.match(r"P:\s*(\S+)", line)
+            if m:
+                current = m.group(1)
+                sections.setdefault(current, [])
+            elif current is None:
+                preamble.append(line)
+            else:
+                sections[current].append(line)
+        order = [p for p in _parse_play_order(order_line[2:]) if p in sections]
+        if not order:
+            out.append(tune)
+            continue
+        body = preamble + [line for part in order for line in sections[part] if line.strip()]
+        header = [line for line in lines[:k + 1] if not line.startswith("P:")]
+        out.append("\n".join(header + body) + "\n")
+    return "".join(out)
+
+
 # ---------------------------------------------------------------------------
 # MIDI renderers: each takes a list of ABC texts and returns, per text, the MIDI bytes of each tune
 # ---------------------------------------------------------------------------
@@ -380,9 +434,12 @@ def _clear_old_outputs(audio_dir: str, formats: List[str]):
 
 
 def render_abc_audio(plan: AudioPlan, texts: List[str], epub_dir: str,
-                     subdir: str = "audio") -> Dict[str, List[TuneAudio]]:
+                     subdir: str = "audio",
+                     prefixes: Optional[Dict[str, str]] = None) -> Dict[str, List[TuneAudio]]:
     """
     Renders unique ABC texts to `<epub_dir>/<subdir>/<format>/<name><ext>`.
+    `prefixes` maps an ABC text to a file-name prefix such as "05-02" (chapter
+    and track), giving names like `05-02-first-tangos-melody.mp3`.
     Returns {sha1(text): [TuneAudio per tune]} with paths relative to `epub_dir`.
     """
     unique = list(dict.fromkeys(texts))
@@ -393,7 +450,7 @@ def render_abc_audio(plan: AudioPlan, texts: List[str], epub_dir: str,
 
     print(f"[LibroMorph] Rendering {len(unique)} ABC score(s) to MIDI with {plan.midi_renderer}...")
     try:
-        midis = _MIDI_FUNCS[plan.midi_renderer](unique)
+        midis = _MIDI_FUNCS[plan.midi_renderer]([expand_play_order(t) for t in unique])
     except AbcAudioError:
         raise
     except RenderError as e:
@@ -410,7 +467,10 @@ def render_abc_audio(plan: AudioPlan, texts: List[str], epub_dir: str,
             if not tunes:
                 raise AbcAudioError(f"{plan.midi_renderer} produced no MIDI for block:\n{text[:200]}")
             titles = tune_titles(text)
-            base = slugify(titles[0]) or "score"
+            # en and em dashes separate words in titles such as "ii–V–I"
+            base = slugify(re.sub(r"[–—]", " ", titles[0])) or "score"
+            if prefixes and text in prefixes:
+                base = f"{prefixes[text]}-{base}"
             name, n = base, 2
             while name in used_names:
                 name, n = f"{base}-{n}", n + 1

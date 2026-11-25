@@ -400,10 +400,12 @@ local function abc_block(block)
     -- split so the notation can never terminate the script element early.
     local script_text = abc_text:gsub("</", "<\\/")
     if listen then
-      -- The notation is still rendered (the player needs it) but kept off screen
+      -- The notation is still rendered (the player needs it) but kept off screen.
+      -- abcjs writes inline layout styles onto the element it renders into, so the
+      -- hiding is done by a wrapper it never touches.
       return pandoc.RawBlock('html', string.format(
         '<div class="abc-score abc-listen" id="%s"%s>\n' ..
-        '<div class="abc-render" aria-hidden="true"></div>\n' ..
+        '<div class="abc-listen-notation" aria-hidden="true"><div class="abc-render"></div></div>\n' ..
         '%s' ..
         '<script type="text/vnd.abc">%s</script>\n' ..
         '</div>',

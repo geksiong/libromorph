@@ -230,6 +230,7 @@ def test_abc_listen_html_hides_notation_and_source():
     res = subprocess.run(cmd, input=LISTEN_INPUT, capture_output=True, text=True)
     assert res.returncode == 0
     assert 'class="abc-score abc-listen"' in res.stdout
+    assert '<div class="abc-listen-notation" aria-hidden="true"><div class="abc-render"></div></div>' in res.stdout
     assert '<script type="text/vnd.abc">' in res.stdout          # the player still needs the tune
     assert '<div class="abc-audio"' in res.stdout
     assert "abc-source-toggle" not in res.stdout

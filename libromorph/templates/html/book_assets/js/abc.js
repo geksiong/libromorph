@@ -58,7 +58,10 @@
       displayWarp: true
     });
     // Sound is prepared on the first press of Play (browsers need a user gesture)
-    controller.setTune(visualObj, false).catch(function (err) {
+    // Swing (e.g. 66 for 2:1) comes from the book or the score's own %%MIDI swing
+    var host = audioEl.closest(".abc-score");
+    var swing = host && host.dataset.swing ? parseInt(host.dataset.swing, 10) : 0;
+    controller.setTune(visualObj, false, swing > 50 ? { swing: swing } : undefined).catch(function (err) {
       console.warn("[LibroMorph] ABC audio unavailable:", err);
       audioEl.remove();
     });

@@ -259,6 +259,82 @@ def test_abc_listen_epub_shows_only_audio_links():
         assert "abc-svg" not in ch1 and "C C G G" not in ch1
 
 
+def _midi(track_events, division=480):
+    """A one-track MIDI file from (delta, bytes) pairs."""
+    body = b"".join(abc_audio._write_varlen(d) + ev for d, ev in track_events) + b"\x00\xff\x2f\x00"
+    head = b"MThd" + (6).to_bytes(4, "big") + (1).to_bytes(2, "big") + (1).to_bytes(2, "big") + division.to_bytes(2, "big")
+    return head + b"MTrk" + len(body).to_bytes(4, "big") + body
+
+
+def _onsets(midi):
+    events = abc_audio._track_events(midi, 22, len(midi))
+    return [(t, ev[1]) for t, ev in events if ev[0] & 0xF0 == 0x90 and ev[2] > 0]
+
+
+def test_swing_midi_moves_offbeat_eighths_only():
+    on = lambda n, ch=0: bytes([0x90 | ch, n, 80])
+    off = lambda n, ch=0: bytes([0x80 | ch, n, 0])
+    eighths = _midi([(0, on(60)), (240, off(60)), (0, on(62)), (240, off(62))])
+    swung = abc_audio.swing_midi(eighths, 66)
+    assert _onsets(swung) == [(0, 60), (240 + round(240 * 0.32), 62)]
+    # the first note now lasts until the swung one starts
+    offs = [t for t, ev in abc_audio._track_events(swung, 22, len(swung)) if ev[0] & 0xF0 == 0x80]
+    assert offs[0] == 240 + round(240 * 0.32)
+    # an eighth beside sixteenths, and the drum channel, stay put
+    sixteenths = _midi([(0, on(60)), (120, off(60)), (0, on(61)), (120, off(61)), (0, on(62)), (240, off(62))])
+    assert _onsets(abc_audio.swing_midi(sixteenths, 66)) == _onsets(sixteenths)
+    drums = _midi([(0, on(76, 9)), (240, off(76, 9)), (0, on(77, 9)), (240, off(77, 9))])
+    assert abc_audio.swing_midi(drums, 66) == drums
+    assert abc_audio.swing_midi(eighths, 50) == eighths
+
+
+def test_score_swing_override_and_meter():
+    assert abc_audio.score_swing("X:1\nM:4/4\nK:C\nC|", 66) == 66
+    assert abc_audio.score_swing("X:1\nM:4/4\n%%MIDI swing 50\nK:C\nC|", 66) == 50
+    assert abc_audio.score_swing("X:1\nM:6/8\nK:C\nC|", 66) == 0
+    assert abc_audio.score_swing("X:1\nM:C\nK:C\nC|", 80) == 75
+
+
+def test_abc_filter_html_swing_attribute():
+    cmd = ["pandoc", "-f", "markdown", "-t", "html", f"--lua-filter={FILTER_PATH}"]
+    env = dict(os.environ, LIBROMORPH_ABC_SWING="66")
+    res = subprocess.run(cmd, input=ABC_INPUT, capture_output=True, text=True, env=env)
+    assert 'data-swing="66"' in res.stdout
+    straight = ABC_INPUT.replace("K:C", "%%MIDI swing 50\nK:C")
+    res = subprocess.run(cmd, input=straight, capture_output=True, text=True, env=env)
+    assert "data-swing" not in res.stdout
+
+
+def test_score_pdf_merges_voices_into_onset_chords():
+    from libromorph import score_pdf
+    abc = """X:1
+T:Two voices
+M:2/4
+L:1/8
+%%score (M B)
+V:M clef=treble-8
+V:B clef=treble-8
+K:C clef=treble-8
+[V:M] "C6" e2 g a | "G7" B4- | B2 z2 |]
+[V:B] C2 G,2 | G,4 | z4 |]
+"""
+    merged = score_pdf.merge_voices(abc)
+    body = merged.split("K:C clef=treble-8\n")[1]
+    # melody and bass start together on 1, the melody alone on 2 and 2&
+    assert body.startswith('"C6"[Ce]4 [G,g]2 a2 | "G7"[G,B]8- | B4 z4 |]')
+    assert "V:" not in merged and "L:1/16" in merged
+
+
+def test_score_pdf_skips_listening_items_and_play_alongs(tmp_path):
+    from libromorph import score_pdf
+    from libromorph.config import BookConfig
+    (tmp_path / "01-one.md").write_text("# One\n\n```abc\nX:1\nT:Study\nK:C\nC|\n```\n\n"
+                                       "```{.abc .listen}\nX:2\nT:Item\nK:C\nC|\n```\n\n"
+                                       "```abc\nX:3\nT:Play-along: loop\nK:C\nC|\n```\n")
+    scores = score_pdf.book_scores(BookConfig.load(str(tmp_path)))
+    assert [score_pdf._field(abc, "T") for _, abc in scores] == ["Study"]
+
+
 def test_abc_audio_parse_formats_and_titles():
     assert abc_audio.parse_formats(None) == []
     assert abc_audio.parse_formats("none") == []

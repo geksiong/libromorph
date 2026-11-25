@@ -209,6 +209,10 @@ F F G A | A G F E | D D E F | F3/2 E/ E2 |
 ~~~
 The `T:` field is used as the score's title. Add `{#my-id .abc}` attributes instead of `abc` to set a custom anchor id.
 
+To swing the audio of every score, set `abc_swing` in `book.yaml` to a percentage: `66` gives 2:1 swing, `60` a lighter 3:2, and `50` or less none. Offbeat eighths move later in both the web player and the MIDI/MP3 files, wherever the beat holds just two eighths; sixteenths, triplets and the click stay put. Only X/4 meters swing. A score can set its own value with `%%MIDI swing N`, for example `%%MIDI swing 50` for an example that must stay straight.
+
+`libromorph score-pdf <book_dir>` prints the book's ABC scores, in chapter order, with a guitar tablature staff under each, to `dist/<title>-scores.pdf` (`-o` sets another path). Play-along tracks (titles starting "Play-along") and listening items are left out. Scores with several voices are printed as one line of chords, one at each moment any voice starts a note, because abcjs tabulates only a score's first voice reliably. The tablature uses the lowest-fret positions; the command warns about notes it cannot place, notes above the 12th fret, and abcjs's own notation warnings. Scores should use guitar notation (`clef=treble-8`).
+
 For a listening item, such as an ear-training question whose notation would give the answer away, mark the block `{.abc .listen}`. It keeps its title, its player in the web reader and its audio links in the EPUB, but shows no notation and no ABC source.
 
 Web readers render scores in the browser with abcjs. For EPUB, scores are rendered to SVG images at build time with the engine chosen by `abc_renderer` in `book.yaml` or `--abc-renderer` on the command line:

@@ -16,6 +16,8 @@ local fretboard_svg_dir = os.getenv("LIBROMORPH_FRETBOARD_SVG_DIR")
 local fretdrom_svg_dir = os.getenv("LIBROMORPH_FRETDROM_SVG_DIR")
 -- Web reader: playback controls below ABC scores unless the builder turns them off
 local abc_player = os.getenv("LIBROMORPH_ABC_PLAYER") ~= "0"
+-- Book-wide swing percentage for the web player; a score can override it with %%MIDI swing N
+local abc_swing = tonumber(os.getenv("LIBROMORPH_ABC_SWING") or "") or 0
 
 -- MIDI/audio files rendered from ABC scores for EPUB, keyed by sha1(block text).
 -- Manifest lines: <sha1> TAB <tune label> TAB <FORMAT>=<href> TAB ...
@@ -364,6 +366,8 @@ local function abc_block(block)
     or ("\n" .. abc_text):match("\nT:%s*(.-)%s*$")
   local title_attr = (title and title ~= "") and string.format(' data-title="%s"', html_escape(title)) or ""
   local listen = block.classes:includes('listen')
+  local swing = tonumber(("\n" .. abc_text):match("\n%%%%MIDI%s+swing%s+(%d+)")) or abc_swing
+  if swing > 50 then title_attr = title_attr .. string.format(' data-swing="%d"', swing) end
 
   if is_epub and listen then
     local links = abc_audio_links(abc_text)

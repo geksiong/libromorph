@@ -682,7 +682,8 @@ def _clear_old_outputs(audio_dir: str, formats: List[str]):
 
 def render_abc_audio(plan: AudioPlan, texts: List[str], epub_dir: str,
                      subdir: str = "audio",
-                     prefixes: Optional[Dict[str, str]] = None) -> Dict[str, List[TuneAudio]]:
+                     prefixes: Optional[Dict[str, str]] = None,
+                     swing: int = 0) -> Dict[str, List[TuneAudio]]:
     """
     Renders unique ABC texts to `<epub_dir>/<subdir>/<format>/<name><ext>`.
     `prefixes` maps an ABC text to a file-name prefix such as "05-02" (chapter
@@ -724,7 +725,10 @@ def render_abc_audio(plan: AudioPlan, texts: List[str], epub_dir: str,
             used_names.add(name)
 
             entries = []
+            amount = score_swing(text, swing)
             for i, midi in enumerate(tunes):
+                if amount > 50:
+                    midi = swing_midi(midi, amount)
                 title = titles[i] if i < len(titles) else ""
                 stem = name if len(tunes) == 1 else f"{name}-{i + 1}"
                 label = "" if len(tunes) == 1 else (title or f"Tune {i + 1}")
@@ -749,6 +753,101 @@ def render_abc_audio(plan: AudioPlan, texts: List[str], epub_dir: str,
                 entries.append(entry)
             result[content_hash(text)] = entries
     return result
+
+
+_SWING_RE = re.compile(r"^%%MIDI\s+swing\s+(\d+)", re.M)
+
+
+def score_swing(abc_text: str, default: int = 0) -> int:
+    """The swing percentage for a score: its own `%%MIDI swing N`, else the book's
+    default; 0 when the meter is not X/4, the only meters swung."""
+    m = _SWING_RE.search(abc_text)
+    amount = int(m.group(1)) if m else default
+    meter = re.search(r"^M:\s*(\S+)", abc_text, re.M)
+    value = meter.group(1) if meter else "4/4"
+    if value == "C":
+        value = "4/4"
+    if not re.fullmatch(r"\d+/4", value):
+        return 0
+    return min(amount, 75)
+
+
+def _write_varlen(n: int) -> bytes:
+    out = [n & 0x7F]
+    n >>= 7
+    while n:
+        out.append(0x80 | (n & 0x7F))
+        n >>= 7
+    return bytes(reversed(out))
+
+
+def _track_events(data: bytes, start: int, end: int):
+    """[absolute tick, event bytes] for one track, with running status made explicit."""
+    events, t, status, j = [], 0, 0, start
+    while j < end:
+        dt, j = _read_varlen(data, j)
+        t += dt
+        b = data[j]
+        if b == 0xFF:
+            length, k = _read_varlen(data, j + 2)
+            events.append([t, bytes(data[j:k + length])])
+            j = k + length
+        elif b in (0xF0, 0xF7):
+            length, k = _read_varlen(data, j + 1)
+            events.append([t, bytes(data[j:k + length])])
+            j = k + length
+        else:
+            if b & 0x80:
+                status = b
+                j += 1
+            n = 1 if status & 0xF0 in (0xC0, 0xD0) else 2
+            events.append([t, bytes([status]) + bytes(data[j:j + n])])
+            j += n
+    return events
+
+
+def swing_midi(midi: bytes, swing: int) -> bytes:
+    """
+    Swing offbeat eighths, as abcjs's own player does: an onset halfway through a
+    quarter-note beat moves later when nothing else in its track sounds inside
+    that beat (so sixteenths and triplets are left alone). Notes ending at that
+    point are lengthened to meet it. 66 gives 2:1 swing; 50 or less, none. The
+    drum channel (the click) is untouched.
+    """
+    data = bytes(midi)
+    if data[:4] != b"MThd" or swing <= 50:
+        return midi
+    division = int.from_bytes(data[12:14], "big")
+    if division & 0x8000 or division % 2:
+        return midi
+    beat, half = division, division // 2
+    shift = round(half * (min(swing, 75) / 50 - 1))
+    header_end = 8 + int.from_bytes(data[4:8], "big")
+    out, i = bytearray(data[:header_end]), header_end
+    while i + 8 <= len(data) and data[i:i + 4] == b"MTrk":
+        length = int.from_bytes(data[i + 4:i + 8], "big")
+        events = _track_events(data, i + 8, i + 8 + length)
+        is_note = lambda ev: (ev[0] & 0xF0) in (0x80, 0x90) and (ev[0] & 0x0F) != 9
+        onsets = sorted({t for t, ev in events if is_note(ev) and ev[0] & 0xF0 == 0x90 and ev[2] > 0})
+        swung = set()
+        for n, t in enumerate(onsets):
+            if t % beat != half:
+                continue
+            prev_ok = n == 0 or onsets[n - 1] <= t - half
+            next_ok = n == len(onsets) - 1 or onsets[n + 1] >= t + half
+            if prev_ok and next_ok:
+                swung.add(t)
+        for event in events:
+            if event[0] in swung and is_note(event[1]):
+                event[0] += shift
+        events.sort(key=lambda e: e[0])
+        body, last = bytearray(), 0
+        for t, ev in events:
+            body += _write_varlen(t - last) + ev
+            last = t
+        out += b"MTrk" + len(body).to_bytes(4, "big") + body
+        i += 8 + length
+    return bytes(out)
 
 
 def link_href(rel_path: str, base_url: str = "") -> str:

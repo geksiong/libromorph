@@ -303,7 +303,8 @@ class BookBuilder:
                 try:
                     audio = abc_audio.render_abc_audio(plan, abc_texts, os.path.dirname(epub_out),
                                                        subdir=self.config.abc_audio_folder,
-                                                       prefixes=prefixes)
+                                                       prefixes=prefixes,
+                                                       swing=self.config.abc_swing)
                 except RenderError as e:
                     raise BuildError(str(e))
                 # Grid audio is looked up by the grid's own text, not the generated ABC
@@ -394,7 +395,8 @@ class BookBuilder:
         index_landing_template = self.jinja_env.get_template("index.html.j2")
 
         has_index = self.config.index_enabled and bool(self.indexer.entries)
-        pandoc_env = dict(os.environ, LIBROMORPH_ABC_PLAYER="1" if self.config.abc_player else "0")
+        pandoc_env = dict(os.environ, LIBROMORPH_ABC_PLAYER="1" if self.config.abc_player else "0",
+                          LIBROMORPH_ABC_SWING=str(self.config.abc_swing))
         links_tmpdir = tempfile.TemporaryDirectory()
         pandoc_env["LIBROMORPH_CHAPTER_LINKS"] = self._write_chapter_links(
             os.path.join(links_tmpdir.name, "chapter-links.tsv"))

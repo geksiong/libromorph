@@ -57,6 +57,7 @@ class BookConfig:
     abc_audio_folder: str = "audio"
     copy_files: List[str] = field(default_factory=list)
     abc_player: bool = True
+    abc_swing: int = 0
     chapters: List[ChapterInfo] = field(default_factory=list)
 
     @classmethod
@@ -163,6 +164,9 @@ class BookConfig:
         if isinstance(copy_files, str):
             copy_files = [copy_files]
         abc_player = bool(data.get("abc_player", True))
+        # abc_swing: swing percentage for score audio and the web player (66 = 2:1;
+        # 50 or 0 = straight). A score can override it with `%%MIDI swing N`.
+        abc_swing = int(data.get("abc_swing", 0) or 0)
 
         # Discover chapters
         explicit_chapters = data.get("chapters")
@@ -244,5 +248,6 @@ class BookConfig:
             abc_audio_folder=abc_audio_folder,
             copy_files=[str(p) for p in copy_files],
             abc_player=abc_player,
+            abc_swing=abc_swing,
             chapters=chapters
         )

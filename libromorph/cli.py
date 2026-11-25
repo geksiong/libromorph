@@ -75,6 +75,11 @@ def create_parser() -> argparse.ArgumentParser:
     # Command: list-themes
     subparsers.add_parser("list-themes", help="List available built-in genre themes.")
 
+    # Command: score-pdf
+    pdf_parser = subparsers.add_parser("score-pdf", help="Print the book's ABC scores, with guitar tablature, to a PDF.")
+    pdf_parser.add_argument("book_dir", nargs="?", default=".", help="Path to markdown book folder (default: current directory)")
+    pdf_parser.add_argument("-o", "--output", help="PDF path (default: <book_dir>/dist/<title>-scores.pdf)")
+
     return parser
 
 
@@ -115,6 +120,19 @@ def main():
         else:
             print("Demo book assets not found in package. Creating minimal template...")
             os.makedirs(target_dir, exist_ok=True)
+        return
+
+    if args.command == "score-pdf":
+        from .score_pdf import build_score_pdf
+        from .render_utils import RenderError
+        try:
+            path, warnings = build_score_pdf(os.path.abspath(args.book_dir), args.output)
+        except RenderError as e:
+            print(f"Error: {e}")
+            sys.exit(1)
+        for w in warnings:
+            print(f"  ! {w}")
+        print(f"  • Score PDF : {path}")
         return
 
     if args.command == "serve":

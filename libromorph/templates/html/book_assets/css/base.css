@@ -319,8 +319,10 @@ ruby rp {
   -webkit-writing-mode: horizontal-tb;
   overflow-x: auto;
 }
-/* abcjs renders the title inside the SVG, so only label the EPUB fallback */
-.abc-score-epub[data-title]::before {
+/* abcjs renders the title inside the SVG, so only label the EPUB fallback
+   and listening items, whose notation is hidden */
+.abc-score-epub[data-title]::before,
+.abc-listen[data-title]::before {
   content: "🎵 " attr(data-title);
   display: block;
   font-weight: 600;
@@ -329,6 +331,21 @@ ruby rp {
   margin-bottom: 0.6em;
   padding-bottom: 0.4em;
   border-bottom: 1px solid var(--lm-abc-border, #e2e8f0);
+}
+/* Listening item: rendered for the player, but kept off screen */
+.abc-listen {
+  position: relative;
+}
+.abc-listen .abc-render {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+.abc-listen .abc-audio-links {
+  text-align: left;
 }
 .abc-render {
   min-height: 60px;

@@ -351,7 +351,8 @@ local function abc_audio_links(abc_text)
   return table.concat(lines, "\n")
 end
 
--- ABC Music Notation
+-- ABC Music Notation. A score marked {.abc .listen} is a listening item (an
+-- ear test, say): it keeps its title and audio but shows no notation or source.
 local function abc_block(block)
   abc_counter = abc_counter + 1
   local abc_id = block.identifier ~= "" and block.identifier or ("abc-score-" .. tostring(abc_counter))
@@ -362,8 +363,17 @@ local function abc_block(block)
   local title = ("\n" .. abc_text):match("\nT:%s*([^\n]-)%s*\n")
     or ("\n" .. abc_text):match("\nT:%s*(.-)%s*$")
   local title_attr = (title and title ~= "") and string.format(' data-title="%s"', html_escape(title)) or ""
+  local listen = block.classes:includes('listen')
 
-  if is_epub then
+  if is_epub and listen then
+    local links = abc_audio_links(abc_text)
+    if links == "" then
+      links = '<p class="abc-audio-links abc-audio-missing">Audio for this listening item was not built.</p>'
+    end
+    return pandoc.RawBlock('html', string.format(
+      '<div class="abc-score abc-score-epub abc-listen" id="%s"%s>\n%s\n</div>',
+      abc_id, title_attr, links))
+  elseif is_epub then
     -- EPUB: Most reading systems don't run scripts, so use the SVGs the
     -- builder pre-rendered for this score (one image per tune/page).
     local alt = title and ("Music score: " .. title) or "Music score"
@@ -389,6 +399,18 @@ local function abc_block(block)
     -- won't be displayed, and abc.js picks it up for rendering. "</" is
     -- split so the notation can never terminate the script element early.
     local script_text = abc_text:gsub("</", "<\\/")
+    if listen then
+      -- The notation is still rendered (the player needs it) but kept off screen
+      return pandoc.RawBlock('html', string.format(
+        '<div class="abc-score abc-listen" id="%s"%s>\n' ..
+        '<div class="abc-render" aria-hidden="true"></div>\n' ..
+        '%s' ..
+        '<script type="text/vnd.abc">%s</script>\n' ..
+        '</div>',
+        abc_id, title_attr,
+        abc_player and '<div class="abc-audio" aria-label="Play this listening item"></div>\n' or "",
+        script_text))
+    end
     local out = string.format(
       '<div class="abc-score" id="%s"%s>\n' ..
       '<div class="abc-render"></div>\n' ..

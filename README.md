@@ -209,6 +209,8 @@ F F G A | A G F E | D D E F | F3/2 E/ E2 |
 ~~~
 The `T:` field is used as the score's title. Add `{#my-id .abc}` attributes instead of `abc` to set a custom anchor id.
 
+For a listening item, such as an ear-training question whose notation would give the answer away, mark the block `{.abc .listen}`. It keeps its title, its player in the web reader and its audio links in the EPUB, but shows no notation and no ABC source.
+
 Web readers render scores in the browser with abcjs. For EPUB, scores are rendered to SVG images at build time with the engine chosen by `abc_renderer` in `book.yaml` or `--abc-renderer` on the command line:
 
 | Renderer  | Requirements                                                                 |

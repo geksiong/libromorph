@@ -19,6 +19,7 @@
 - 🎌 **Japanese Furigana (Ruby Text)**: Intuitive shorthand `{漢字|かんじ}` and Pandoc spans `[漢字]{.ruby ruby="かんじ"}` compiled to semantic `<ruby>` and `<rp>` fallbacks.
 - ⇅ **Vertical Writing & Tate-chū-yoko**: Full support for vertical columns and upright numbers in vertical text via `{tcy:42}` and `[2026]{.tcy}`.
 - 📝 **Interactive Self-Check Quizzes**: Write quizzes using simple markdown lists (`::: quiz` and `- [x]`). Generates animated interactive quiz widgets for HTML and `<details>` answer reveals for EPUB readers.
+- 🙈 **Collapsible Hints and Solutions**: `::: hint` and `::: solution` blocks render as collapsed `<details>` reveals in both HTML and EPUB, so readers can attempt an exercise before looking. They work inside list items, and accept a custom `title` and an `open` attribute.
 - 📐 **Mathematical Formulas**: LaTeX formulas (`$E = mc^2$` and `$$\dots$$`) rendered to standards-compliant **MathML** for EPUB 3, and interactive **MathJax 3** for web readers.
 - 🎵 **ABC Music Notation**: Fenced ` ```abc ` code blocks are rendered as sheet music with [abcjs](https://www.abcjs.net) in web readers (with a "View ABC Source" toggle), and pre-rendered to SVG images for EPUB with your choice of abcjs, abcm2ps or abc2svg. Web readers get a player bar below each score; EPUBs can link MIDI, MP3 or AAC files rendered with abc2midi and MuseScore, TiMidity++, FluidSynth or your own command.
 - 🔀 **Mermaid Diagrams**: Fenced ` ```mermaid ` code blocks are drawn with [Mermaid](https://mermaid.js.org) in web readers (following the light/dark color mode), and pre-rendered to SVG images for EPUB with mermaid.js or mermaid-cli.
@@ -222,6 +223,24 @@ This is an informational note.
 Helpful advice for the reader.
 :::
 ```
+
+#### Collapsible hints and solutions
+
+`::: hint` and `::: solution` render as collapsed reveals (`<details>`/`<summary>`) in web readers and EPUBs alike. Everything inside is ordinary Markdown, including code blocks and math. Use `title` to change the label, and `open` to start expanded.
+
+```markdown
+1. Reverse a linked list in place.
+
+   ::: hint
+   Save `next` before redirecting the link.
+   :::
+
+   ::: {.solution title="Solution and analysis"}
+   Walk the list once with three references. $O(n)$ time, $O(1)$ space.
+   :::
+```
+
+Inside a list item, indent the fences to the item's content column: three spaces after `1. `, four after `10. `.
 
 ### 6. Math Formulas
 ```markdown

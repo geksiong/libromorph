@@ -698,6 +698,52 @@ Important observation here.
     assert "Important observation here." in res.stdout
 
 
+@pytest.mark.parametrize("fmt", ["html", "epub"])
+def test_reveal_blocks(fmt, tmp_path):
+    md_input = """
+1. A problem with a hint.
+
+   ::: hint
+   Think about $x^2$.
+   :::
+
+   ::: {.solution #sol-1 title="Answer & notes" open=""}
+   Use `code`.
+
+   ```python
+   print(1)
+   ```
+   :::
+
+::: solution
+Top-level solution.
+:::
+"""
+    if fmt == "html":
+        cmd = ["pandoc", "-f", "markdown", "-t", "html", f"--lua-filter={FILTER_PATH}"]
+        res = subprocess.run(cmd, input=md_input, capture_output=True, text=True)
+        assert res.returncode == 0, res.stderr
+        out = res.stdout
+    else:
+        epub = tmp_path / "t.epub"
+        cmd = ["pandoc", "-f", "markdown", "-t", "epub3", "-o", str(epub),
+               f"--lua-filter={FILTER_PATH}", "--metadata", "title=T"]
+        res = subprocess.run(cmd, input=md_input, capture_output=True, text=True)
+        assert res.returncode == 0, res.stderr
+        with zipfile.ZipFile(epub) as z:
+            out = "".join(z.read(n).decode("utf-8") for n in z.namelist() if n.endswith(".xhtml"))
+    # A hint inside a list item, collapsed by default
+    assert '<details class="reveal reveal-hint"><summary class="reveal-summary">Hint</summary>' in out
+    # Custom title (escaped), id and open state, with native content still processed
+    assert ('<details class="reveal reveal-solution" id="sol-1" open="open">'
+            '<summary class="reveal-summary">Answer &amp; notes</summary>') in out
+    assert "<code>code</code>" in out and 'class="sourceCode python"' in out
+    # Default title, and every block is closed
+    assert '<summary class="reveal-summary">Solution</summary>' in out
+    assert out.count('<details class="reveal') == out.count("</div></details>") == 3
+    assert ":::" not in out
+
+
 def test_indexer_extraction():
     indexer = BookIndexer()
     md = "Exploring [Quantum Entanglement]{.index entry=\"Quantum!Entanglement\"} and [Gravity]{.index}."

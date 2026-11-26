@@ -1373,7 +1373,29 @@ function Div(div)
     return pandoc.Div(div.content, { class = mode_class })
   end
 
-  -- 3. Check for Admonitions / Callouts
+  -- 3. Collapsible reveal blocks: ::: solution and ::: hint
+  -- Rendered as <details>/<summary> in both HTML and EPUB, collapsed unless the
+  -- div carries an `open` attribute. The content stays native Pandoc blocks
+  -- between raw tags, so code highlighting, math and links still work inside.
+  for _, kind in ipairs({ 'solution', 'hint' }) do
+    if div.classes:includes(kind) then
+      local default_label = kind == 'hint' and 'Hint' or 'Solution'
+      local label = div.attributes.title or default_label
+      local open = div.attributes.open ~= nil and ' open="open"' or ''  -- XHTML-safe for EPUB
+      local id = (div.identifier and div.identifier ~= '') and
+        string.format(' id="%s"', html_escape(div.identifier)) or ''
+      local out = {
+        pandoc.RawBlock('html', string.format(
+          '<details class="reveal reveal-%s"%s%s><summary class="reveal-summary">%s</summary><div class="reveal-content">',
+          kind, id, open, html_escape(label))),
+      }
+      for _, b in ipairs(div.content) do table.insert(out, b) end
+      table.insert(out, pandoc.RawBlock('html', '</div></details>'))
+      return out
+    end
+  end
+
+  -- 4. Check for Admonitions / Callouts
   for ctype, info in pairs(callout_types) do
     if div.classes:includes(ctype) then
       -- Title and icon attributes are inserted as HTML, as before

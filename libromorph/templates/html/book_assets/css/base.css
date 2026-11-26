@@ -90,6 +90,34 @@ ruby rp {
 .callout-definition { border-left-color: #319795; }
 .callout-definition .callout-header { background: rgba(49, 151, 149, 0.08); color: #234e52; }
 
+/* Collapsible hints and solutions: ::: hint / ::: solution (Web and EPUB) */
+.reveal {
+  margin: 0.8em 0;
+  border: 1px solid #e2e8f0;
+  border-left: 4px solid #a0aec0;
+  border-radius: 6px;
+  background: var(--lm-callout-bg, #f7fafc);
+}
+.reveal-hint { border-left-color: #d69e2e; }
+.reveal-solution { border-left-color: #38a169; }
+.reveal-summary {
+  cursor: pointer;
+  padding: 8px 14px;
+  font-weight: 600;
+  font-size: 0.95em;
+  color: #2d3748;
+}
+.reveal-hint > .reveal-summary::before { content: "💡 "; }
+.reveal-solution > .reveal-summary::before { content: "✅ "; }
+.reveal[open] > .reveal-summary {
+  border-bottom: 1px solid rgba(0, 0, 0, 0.06);
+}
+.reveal-content {
+  padding: 4px 14px 10px;
+}
+.reveal-content > :first-child { margin-top: 0.4em; }
+.reveal-content > :last-child { margin-bottom: 0.2em; }
+
 /* Interactive Quizzes (Web and EPUB) */
 .quiz-card {
   margin: 2em 0;

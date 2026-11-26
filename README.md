@@ -131,6 +131,40 @@ fretboard_renderer: auto # EPUB fretboard.js: auto | fretboard-js | none
 fretdrom_renderer: auto  # EPUB Fretdrom: auto | fretdrom | none
 ```
 
+### Chapters, Parts, Front Matter and Appendices
+
+Without a `chapters:` list, every `.md` file in the book folder is a chapter, in file-name order. List them in `book.yaml` to choose the order or use subfolders, and group them into **parts** by giving an entry a `part:` title and its own `chapters:` list. Pages that shouldn't be numbered as chapters go in `front_matter:` (unnumbered, before the chapters) and `appendices:` (lettered A, B, C…, after them):
+
+```yaml
+front_matter:
+  - 00-preface.md
+chapters:
+  - part: "Sound and Signals"
+    intro: parts/part-1.md   # optional: text shown on the part's opening page
+    chapters:
+      - 01-what-is-sound.md
+      - 02-how-we-hear.md
+  - part: "Building Blocks"
+    chapters:
+      - 03-filters.md
+  - 10-next-steps.md        # chapters outside parts are fine before, between or after them
+appendices:
+  - 90-maths-refresher.md
+  - 91-glossary.md
+part_label: "Part"          # optional: the word before the number ("Part II")
+appendix_label: "Appendix"  # optional: the word before the letter ("Appendix A")
+```
+
+- Only chapters are numbered (1, 2, 3…), and they keep counting across parts. Front matter shows no number; appendices show "Appendix A", "Appendix B"…, also in index references ("Ch. 3", "Appendix A", "Preface").
+- Without a `chapters:` list, files named in `front_matter:` or `appendices:` are left out of the discovered chapters.
+- Web reader page names still follow each file's position in the book (`chapter-01-00-preface.html`), so they stay unique.
+- Parts are numbered with Roman numerals.
+- Each part gets an opening page: `part-01.html` in the web reader, and a page in the EPUB, headed "Part I: Sound and Signals" and followed by the intro file's text. The intro file has no title of its own; it can use any of the syntax below, and links to it (`[Part I](parts/part-1.md)`) go to the opening page.
+- The web reader's sidebar and contents page group chapters under their parts, and previous/next links pass through the part pages.
+- In the EPUB, parts are the top level of the table of contents. Each chapter in a part moves down one heading level (its `#` title becomes `<h2 class="chapter-title">`, which the themes style like a chapter title), so `toc.depth` still counts levels within a chapter.
+- An EPUB with parts is split into files at second-level headings, so pages outside parts (front matter, appendices) also start a new page at each `##` section.
+- Parts cannot be nested.
+
 ---
 
 ## Markdown Authoring Syntax

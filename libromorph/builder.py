@@ -11,7 +11,7 @@ import tempfile
 from typing import Dict, Any, Optional, List
 from jinja2 import Environment, FileSystemLoader
 
-from .config import BookConfig, ChapterInfo
+from .config import BookConfig, ChapterInfo, PartInfo
 from .indexer import BookIndexer
 from .cover import generate_cover_image
 from . import abc_render, abc_audio, mermaid_render, fretboard_render
@@ -45,6 +45,7 @@ SVG_BLOCK_TYPES = [
 class BookBuilder:
     def __init__(self, config: BookConfig, output_dir: Optional[str] = None):
         self.config = config
+        self._part_intros: Dict[int, str] = {}  # part number -> intro markdown, index terms processed
         self.output_dir = os.path.abspath(output_dir or os.path.join(config.book_dir, "dist"))
         self.indexer = BookIndexer()
         self.jinja_env = Environment(
@@ -71,7 +72,8 @@ class BookBuilder:
     def _index_chapter_label(self, ch) -> str:
         """Label for index references into a chapter.
 
-        "number" (default): position in the build, "Ch. 3".
+        "number" (default): the chapter's number, "Ch. 3" (counting chapters
+        only), "Appendix A" for appendices, or the title for front matter.
         "title": the number a chapter title starts with ("03 — Harmony" gives
         "Ch. 03"), or the whole title for chapters without one, so books with
         front matter or their own numbering get labels that match the text.
@@ -79,7 +81,10 @@ class BookBuilder:
         if self.config.index_chapter_labels == "title":
             m = re.match(r"^(\d+)\s*[—–:.-]\s", ch.title)
             return f"Ch. {m.group(1)}" if m else ch.title
-        return f"Ch. {ch.number}"
+        # Appendices by their full label ("Appendix A"), front matter by title
+        if ch.ordinal is None:
+            return ch.title
+        return f"Ch. {ch.ordinal}" if ch.ordinal.isdigit() else ch.label
 
     @staticmethod
     def _chapter_source(ch) -> str:
@@ -96,7 +101,37 @@ class BookBuilder:
         with open(path, "w", encoding="utf-8") as f:
             for ch in self.config.chapters:
                 f.write(f"{self._chapter_source(ch)}\t{ch.html_filename}\t{self._chapter_anchor(ch)}\n")
+            # Links to a part's intro file go to the part's opener
+            for part in self.config.parts:
+                if part.intro_path:
+                    f.write(f"{self._part_source(part)}\t{part.html_filename}\t{self._part_anchor(part)}\n")
         return path
+
+    @staticmethod
+    def _part_source(part: PartInfo) -> str:
+        if not part.intro_path:
+            return ""
+        return os.path.normpath(os.path.abspath(part.intro_path)).replace(os.sep, "/")
+
+    @staticmethod
+    def _part_anchor(part: PartInfo) -> str:
+        return f"libromorph-part-{part.number}"
+
+    @staticmethod
+    def _md_escape(text: str) -> str:
+        """Escapes Markdown punctuation so a title from book.yaml is taken literally."""
+        return re.sub(r"([\\`*_{}\[\]<>()#+\-.!|~^$])", r"\\\1", text)
+
+    def _part_markdown(self, part: PartInfo) -> str:
+        """The part opener: a level-1 heading ("Part II: Title", styled as two
+        lines) followed by the part's intro file (as processed by build()), if any."""
+        heading = f"[{self._md_escape(part.label)}]{{.part-label}}"
+        if part.title:
+            # The space stays outside the spans so tables of contents that
+            # ignore the CSS still read "Part II: Title"
+            heading += f"[:]{{.part-sep}} [{self._md_escape(part.title)}]{{.part-name}}"
+        md = f"# {heading} {{#part-{part.number} .part-title}}\n\n"
+        return md + self._part_intros.get(part.number, "")
 
     @staticmethod
     def _audio_prefixes(chapter_blocks: List[tuple]) -> Dict[str, str]:
@@ -177,8 +212,21 @@ class BookBuilder:
         cover_image = self._ensure_cover()
 
         # 2. Preprocess chapters & collect index terms
+        # (part intros too, in reading order, so their index terms point to the part's page)
         processed_chapters = []
-        for ch in self.config.chapters:
+        self._part_intros = {}
+        for ch in self.config.pages:
+            if isinstance(ch, PartInfo):
+                if ch.intro_path:
+                    with open(ch.intro_path, "r", encoding="utf-8") as f:
+                        self._part_intros[ch.number], _ = self.indexer.process_chapter_markdown(
+                            markdown=f.read(),
+                            chapter_num=0,
+                            chapter_title=ch.nav_title,
+                            chapter_href=ch.html_filename,
+                            chapter_label=ch.label,
+                        )
+                continue
             with open(ch.file_path, "r", encoding="utf-8") as f:
                 content = f.read()
 
@@ -256,12 +304,23 @@ class BookBuilder:
 
             # Write preprocessed chapters, each starting with a marker the Lua
             # filter uses to resolve links to other chapter files
-            for idx, (ch, transformed_md) in enumerate(processed_chapters):
-                tmp_ch_path = os.path.join(tmpdir, f"ch_{idx:03d}_{ch.stem}.md")
-                source_attr = self._chapter_source(ch).replace("\\", "\\\\").replace('"', '\\"')
-                marker = f'::: {{.libromorph-chapter-start source="{source_attr}"}}\n:::\n\n'
+            # When the book has parts, a part is a level-1 heading and the
+            # Lua filter moves the headings of its chapters down one level
+            transformed = {ch.html_filename: md for ch, md in processed_chapters}
+            for idx, page in enumerate(self.config.pages):
+                if isinstance(page, PartInfo):
+                    source, shift, text = self._part_source(page), 0, self._part_markdown(page)
+                    name = f"part_{page.number:02d}"
+                else:
+                    source, text = self._chapter_source(page), transformed[page.html_filename]
+                    shift = 1 if page.part is not None else 0
+                    name = page.stem
+                tmp_ch_path = os.path.join(tmpdir, f"ch_{idx:03d}_{name}.md")
+                source_attr = source.replace("\\", "\\\\").replace('"', '\\"')
+                marker = (f'::: {{.libromorph-chapter-start source="{source_attr}"'
+                          + (f' heading-shift="{shift}"' if shift else '') + '}\n:::\n\n')
                 with open(tmp_ch_path, "w", encoding="utf-8") as f:
-                    f.write(marker + transformed_md)
+                    f.write(marker + text)
                 temp_files.append(tmp_ch_path)
 
             # If index is enabled, generate index markdown for EPUB (internal links)
@@ -338,8 +397,14 @@ class BookBuilder:
             if self.config.description:
                 cmd.append(f"--metadata=description:{self.config.description}")
 
+            # Parts add a heading level above the chapters: split the book into
+            # files at chapters, not parts, and keep the same depth of chapter
+            # headings in the table of contents
+            level_offset = 1 if self.config.has_parts else 0
+            if level_offset:
+                cmd.append("--split-level=2")
             if self.config.toc_enabled:
-                cmd.extend(["--toc", f"--toc-depth={self.config.toc_depth}"])
+                cmd.extend(["--toc", f"--toc-depth={self.config.toc_depth + level_offset}"])
 
             if self.config.vertical_layout:
                 cmd.append("-Mpage-progression-direction=rtl")
@@ -402,9 +467,10 @@ class BookBuilder:
             os.path.join(links_tmpdir.name, "chapter-links.tsv"))
 
         try:
-            # Render each chapter
-            total_chapters = len(processed_chapters)
-            for i, (ch, transformed_md) in enumerate(processed_chapters):
+            # Render each part opener and chapter, in reading order
+            pages = self.config.pages
+            transformed = {ch.html_filename: md for ch, md in processed_chapters}
+            for i, page in enumerate(pages):
                 # Run pandoc to convert markdown to HTML fragment
                 cmd = [
                     "pandoc",
@@ -413,26 +479,35 @@ class BookBuilder:
                     f"--lua-filter={lua_filter}",
                     "--mathjax",
                 ]
-                ch_env = dict(pandoc_env, LIBROMORPH_CHAPTER_SOURCE=self._chapter_source(ch))
-                res = subprocess.run(cmd, input=transformed_md, capture_output=True, text=True, env=ch_env)
+                if isinstance(page, PartInfo):
+                    page_md, source = self._part_markdown(page), self._part_source(page)
+                    label = page.html_filename
+                else:
+                    page_md, source = transformed[page.html_filename], self._chapter_source(page)
+                    label = page.filename
+                ch_env = dict(pandoc_env, LIBROMORPH_CHAPTER_SOURCE=source)
+                res = subprocess.run(cmd, input=page_md, capture_output=True, text=True, env=ch_env)
                 if res.returncode != 0:
-                    raise BuildError(f"Pandoc HTML chapter render failed for {ch.filename}:\n{res.stderr}")
+                    raise BuildError(f"Pandoc HTML chapter render failed for {label}:\n{res.stderr}")
 
                 body_html = res.stdout
-                prev_ch = processed_chapters[i - 1][0] if i > 0 else None
-                next_ch = processed_chapters[i + 1][0] if i < total_chapters - 1 else None
+                if isinstance(page, PartInfo):
+                    body_html = f'<section class="part-opener">\n{body_html}</section>\n'
+                prev_ch = pages[i - 1] if i > 0 else None
+                next_ch = pages[i + 1] if i < len(pages) - 1 else None
 
                 rendered_page = chapter_template.render(
                     config=self.config,
                     chapters=self.config.chapters,
-                    current_chapter=ch,
+                    pages=pages,
+                    current_chapter=page,
                     prev_chapter=prev_ch,
                     next_chapter=next_ch,
                     content=body_html,
                     has_index=has_index
                 )
 
-                with open(os.path.join(html_out_dir, ch.html_filename), "w", encoding="utf-8") as f:
+                with open(os.path.join(html_out_dir, page.html_filename), "w", encoding="utf-8") as f:
                     f.write(rendered_page)
         finally:
             links_tmpdir.cleanup()
@@ -454,14 +529,15 @@ class BookBuilder:
                 file_path="",
                 filename="book-index.html",
                 stem="book-index",
-                number=total_chapters + 1,
+                number=len(processed_chapters) + 1,
                 title="Alphabetical Index",
                 html_filename="book-index.html"
             )
-            last_ch = processed_chapters[-1][0] if processed_chapters else None
+            last_ch = self.config.pages[-1] if self.config.pages else None
             rendered_idx = chapter_template.render(
                 config=self.config,
                 chapters=self.config.chapters,
+                pages=self.config.pages,
                 current_chapter=idx_pseudo_ch,
                 prev_chapter=last_ch,
                 next_chapter=None,
@@ -475,6 +551,7 @@ class BookBuilder:
         rendered_index = index_landing_template.render(
             config=self.config,
             chapters=self.config.chapters,
+            pages=self.config.pages,
             cover_filename=cover_filename,
             has_index=has_index
         )

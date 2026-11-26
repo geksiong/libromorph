@@ -25,7 +25,7 @@ h1, h2, h3, h4 {
   text-align: left;
 }
 
-h1 {
+h1, h2.chapter-title {
   font-size: 2.2em;
   border-bottom: 2px solid #e2e8f0;
   padding-bottom: 0.4em;
@@ -34,7 +34,7 @@ h1 {
   color: #1e3a8a;
 }
 
-h2 {
+h2:not(.chapter-title) {
   font-size: 1.6em;
   border-bottom: 1px solid #e2e8f0;
   padding-bottom: 0.3em;

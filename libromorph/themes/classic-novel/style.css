@@ -27,14 +27,14 @@ h1, h2, h3, h4 {
   letter-spacing: 0.04em;
 }
 
-h1 {
+h1, h2.chapter-title {
   font-size: 2.1em;
   margin-top: 2.5em;
   margin-bottom: 1.4em;
   border-bottom: none;
   text-transform: uppercase;
 }
-h1::after {
+h1::after, h2.chapter-title::after {
   content: "✦ ✦ ✦";
   display: block;
   font-size: 0.45em;
@@ -43,7 +43,7 @@ h1::after {
   margin-top: 1.2em;
 }
 
-h2 {
+h2:not(.chapter-title) {
   font-size: 1.5em;
   margin-top: 2.2em;
   margin-bottom: 1em;
@@ -64,7 +64,7 @@ h1 + p, h2 + p, h3 + p, h4 + p, hr + p, .callout + p, .quiz-card + p {
 }
 
 /* Dropcap for chapter openings */
-.dropcap, h1 + p::first-letter {
+.dropcap, h1 + p::first-letter, h2.chapter-title + p::first-letter {
   float: left;
   font-family: "Cinzel", Georgia, serif;
   font-size: 3.6em;

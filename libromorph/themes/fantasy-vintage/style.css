@@ -30,7 +30,7 @@ h1, h2, h3, h4 {
   font-weight: 700;
 }
 
-h1 {
+h1, h2.chapter-title {
   font-size: 2.1em;
   margin-top: 2.5em;
   margin-bottom: 1.2em;
@@ -38,16 +38,16 @@ h1 {
   border-bottom: 2px double #b89358;
   padding-bottom: 0.5em;
 }
-h1::before {
+h1::before, h2.chapter-title::before {
   content: "⚜ ";
   color: #966b2d;
 }
-h1::after {
+h1::after, h2.chapter-title::after {
   content: " ⚜";
   color: #966b2d;
 }
 
-h2 {
+h2:not(.chapter-title) {
   font-size: 1.5em;
   margin-top: 2em;
   margin-bottom: 0.8em;
@@ -65,7 +65,7 @@ h1 + p, h2 + p, h3 + p, hr + p, .callout + p, .quiz-card + p {
   text-indent: 0;
 }
 
-.dropcap, h1 + p::first-letter {
+.dropcap, h1 + p::first-letter, h2.chapter-title + p::first-letter {
   float: left;
   font-family: "Cinzel Decorative", serif;
   font-size: 3.8em;

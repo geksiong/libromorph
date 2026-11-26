@@ -39,14 +39,14 @@ h1, h2, h3, h4 {
   margin: 0 1.2em 0 1.2em;
 }
 
-h1 {
+h1, h2.chapter-title {
   font-size: 2em;
   border-left: 3px solid #8b1e1e;
   padding-left: 0.5em;
   margin-left: 2em;
 }
 
-h2 {
+h2:not(.chapter-title) {
   font-size: 1.5em;
   border-left: 2px solid #b84b4b;
   padding-left: 0.4em;

@@ -22,6 +22,18 @@ function initLiveFilter() {
         item.style.display = "none";
       }
     });
+
+    // Keep a part's heading visible while any of its chapters is
+    let partItem = null;
+    navItems.forEach((item) => {
+      if (item.classList.contains("sidebar-toc-part")) {
+        partItem = item;
+      } else if (!item.classList.contains("in-part")) {
+        partItem = null;
+      } else if (partItem && item.style.display !== "none") {
+        partItem.style.display = "";
+      }
+    });
   });
 
   const indexSearch = document.getElementById("lm-index-search");

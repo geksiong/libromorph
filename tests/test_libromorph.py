@@ -864,3 +864,194 @@ def test_chapter_links_become_book_links():
         assert re.search(r'Ask <a\s+href="ch002.xhtml#setup"', text)
         assert re.search(r'Opt <a\s+href="ch002.xhtml#libromorph-chapter-2"', text)
         assert re.search(r'Explained <a\s+href="ch002.xhtml#setup"', text)
+
+
+PARTS_YAML = """title: Parts
+author: Tester
+chapters:
+  - 00-preface.md
+  - part: "Sound & Signals"
+    intro: part-1.md
+    chapters:
+      - 01-sound.md
+      - 02-hearing.md
+  - part: Building Blocks
+    chapters:
+      - 03-filters.md
+  - 90-appendix.md
+"""
+
+PARTS_FILES = [
+    ("00-preface.md", "# Preface\n\nHi.\n"),
+    ("part-1.md", "This part covers [sound]{.index}. See [hearing](02-hearing.md).\n"),
+    ("01-sound.md", "# What Sound Is\n\nBack to [the part](part-1.md).\n\n## Pressure\n\n"
+                    "::: note\n### Nested\n\nx\n:::\n"),
+    ("02-hearing.md", "# How We Hear\n\nEars.\n"),
+    ("03-filters.md", "# Filters\n\n## Low-pass\n"),
+    ("90-appendix.md", "# Appendix A\n\nLogs.\n"),
+]
+
+
+def _write_parts_book(book_dir, yaml_text=PARTS_YAML, files=PARTS_FILES):
+    with open(os.path.join(book_dir, "book.yaml"), "w", encoding="utf-8") as f:
+        f.write(yaml_text)
+    for name, text in files:
+        with open(os.path.join(book_dir, name), "w", encoding="utf-8") as f:
+            f.write(text)
+
+
+def test_config_parts_reading_order_and_numbering():
+    with tempfile.TemporaryDirectory() as book_dir:
+        _write_parts_book(book_dir)
+        config = BookConfig.load(book_dir)
+
+        assert [c.number for c in config.chapters] == [1, 2, 3, 4, 5]
+        assert [c.part for c in config.chapters] == [None, 1, 1, 2, None]
+        assert [(p.label, p.title, p.html_filename) for p in config.parts] == [
+            ("Part I", "Sound & Signals", "part-01.html"),
+            ("Part II", "Building Blocks", "part-02.html"),
+        ]
+        assert [c.stem for c in config.parts[0].chapters] == ["01-sound", "02-hearing"]
+        assert [p.nav_title for p in config.pages] == [
+            "Preface", "Part I: Sound & Signals", "What Sound Is", "How We Hear",
+            "Part II: Building Blocks", "Filters", "Appendix A"]
+        assert config.parts[0].intro_path.endswith("part-1.md")
+        assert config.parts[1].intro_path is None
+
+
+def test_config_part_label_and_books_without_parts():
+    with tempfile.TemporaryDirectory() as book_dir:
+        _write_parts_book(book_dir, PARTS_YAML + "part_label: Teil\n")
+        assert [p.label for p in BookConfig.load(book_dir).parts] == ["Teil I", "Teil II"]
+    with tempfile.TemporaryDirectory() as book_dir:
+        _write_book(book_dir, "", LABEL_CHAPTERS)
+        config = BookConfig.load(book_dir)
+        assert not config.has_parts
+        assert config.pages == config.chapters
+
+
+@pytest.mark.parametrize("yaml_text, message", [
+    ("chapters:\n  - part: A\n    chapters:\n      - part: B\n", "cannot be nested"),
+    ("chapters:\n  - title: A\n", "must be a file name or a part"),
+    ("chapters:\n  - part: A\n    intro: missing.md\n", "missing.md"),
+    ("chapters:\n  - part: A\n    chapters: 01-a.md\n", "must be a list"),
+])
+def test_config_rejects_malformed_parts(yaml_text, message):
+    with tempfile.TemporaryDirectory() as book_dir:
+        with open(os.path.join(book_dir, "book.yaml"), "w", encoding="utf-8") as f:
+            f.write(yaml_text)
+        with pytest.raises(ValueError, match=message):
+            BookConfig.load(book_dir)
+
+
+def test_parts_build_epub_and_html():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        book_dir = os.path.join(tmpdir, "book")
+        os.makedirs(book_dir)
+        _write_parts_book(book_dir)
+        results = BookBuilder(BookConfig.load(book_dir), output_dir=os.path.join(tmpdir, "out")).build()
+
+        # EPUB: parts are top-level TOC entries with their chapters nested inside,
+        # and chapters outside parts stay at the top level
+        with zipfile.ZipFile(results["epub"]) as z:
+            nav = z.read("EPUB/nav.xhtml").decode("utf-8")
+            text = {n: z.read(n).decode("utf-8") for n in z.namelist() if n.startswith("EPUB/text/ch")}
+        toc = re.sub(r"<span[^>]*>|</span>", "", nav)
+        assert re.search(r">Part I: Sound &amp; Signals</a><ol[^>]*><li[^>]*><a[^>]*>What Sound Is<", toc)
+        assert re.search(r">How We Hear</a></li></ol></li><li[^>]*><a[^>]*>Part II: Building Blocks<", toc)
+        assert re.search(r">Filters</a>.*</ol></li></ol></li><li[^>]*><a[^>]*>Appendix A<", toc)
+
+        sound = next(t for t in text.values() if "What Sound Is" in t)
+        assert re.search(r'<h2[^>]*class="chapter-title"[^>]*>What Sound Is</h2>', sound)
+        assert "<h3" in sound and ">Pressure</h3>" in sound
+        assert ">Nested</h4>" in sound
+        preface = next(t for t in text.values() if ">Preface<" in t)
+        assert "<h1" in preface and "chapter-title" not in preface
+
+        opener = next(t for t in text.values() if 'class="part-name">Sound' in t)
+        assert 'id="libromorph-part-1"' in opener
+        assert "This part covers" in opener
+        assert 'href="ch' in opener and "#libromorph-chapter-3" in opener
+        assert re.search(r'href="(ch\d+\.xhtml)?#libromorph-part-1"', sound)
+
+        # HTML: one page per part, sidebar grouped, navigation in reading order
+        html = results["html"]
+        with open(os.path.join(html, "part-01.html"), encoding="utf-8") as f:
+            part_page = f.read()
+        with open(os.path.join(html, "chapter-02-01-sound.html"), encoding="utf-8") as f:
+            sound_page = f.read()
+        with open(os.path.join(html, "index.html"), encoding="utf-8") as f:
+            landing = f.read()
+        assert os.path.exists(os.path.join(html, "part-02.html"))
+        assert '<section class="part-opener">' in part_page
+        assert 'href="chapter-03-02-hearing.html"' in part_page
+        assert re.search(r'Previous Chapter</span>\s*<span class="nav-card-title">Preface', part_page)
+        assert re.search(r'Next Chapter →</span>\s*<span class="nav-card-title">What Sound Is', part_page)
+        assert re.search(r'Previous Part</span>\s*<span class="nav-card-title">Part I: Sound', sound_page)
+        assert 'href="part-01.html"' in sound_page
+        assert re.search(r'sidebar-toc-part[^"]*">\s*<a href="part-01.html">', sound_page)
+        assert re.search(r'class="sidebar-toc-item in-part\s+active"', sound_page)
+        assert re.search(r'href="part-02.html" class="toc-row toc-part-row"', landing)
+        assert 'class="toc-row toc-in-part"' in landing
+
+        with open(os.path.join(html, "book-index.html"), encoding="utf-8") as f:
+            assert 'href="part-01.html#idx-sound-1"' in f.read()
+
+
+MATTER_FILES = [
+    ("00-preface.md", "# Preface\n\nA [Pulse]{.index}.\n"),
+    ("01-one.md", "# One\n\nA [Shell]{.index}.\n"),
+    ("02-two.md", "# Two\n"),
+    ("90-maths.md", "# Maths\n\nA [Log]{.index}.\n"),
+    ("91-glossary.md", "# Glossary\n"),
+]
+
+
+def test_front_matter_and_appendices_numbering():
+    with tempfile.TemporaryDirectory() as book_dir:
+        _write_parts_book(book_dir, "title: M\nfront_matter: [00-preface.md]\n"
+                          "chapters:\n  - part: P\n    chapters: [01-one.md]\n  - 02-two.md\n"
+                          "appendices: [90-maths.md, 91-glossary.md]\n", MATTER_FILES)
+        config = BookConfig.load(book_dir)
+        builder = BookBuilder(config=config, output_dir=os.path.join(book_dir, "dist"))
+        assert [(c.title, c.ordinal, c.label) for c in config.chapters] == [
+            ("Preface", None, ""), ("One", "1", "Chapter 1"), ("Two", "2", "Chapter 2"),
+            ("Maths", "A", "Appendix A"), ("Glossary", "B", "Appendix B")]
+        # Positions still give file names, so links and anchors stay unique
+        assert [c.number for c in config.chapters] == [1, 2, 3, 4, 5]
+        assert [p.nav_title for p in config.pages][:3] == ["Preface", "Part I: P", "One"]
+        assert [builder._index_chapter_label(c) for c in config.chapters] == [
+            "Preface", "Ch. 1", "Ch. 2", "Appendix A", "Appendix B"]
+
+        results = builder.build(target_format="html")
+        with open(os.path.join(results["html"], "index.html"), encoding="utf-8") as f:
+            landing = f.read()
+        with open(os.path.join(results["html"], "chapter-02-01-one.html"), encoding="utf-8") as f:
+            page = f.read()
+        with open(os.path.join(results["html"], "book-index.html"), encoding="utf-8") as f:
+            index = f.read()
+        assert re.search(r'<span class="toc-ch-num"></span>\s*<span class="toc-ch-name">Preface', landing)
+        assert '<span class="toc-ch-num">Appendix B</span>' in landing
+        assert re.search(r'<a href="chapter-01-00-preface.html">\s*Preface\s*</a>', page)
+        assert re.search(r'<a href="chapter-02-01-one.html">\s*1\. One\s*</a>', page)
+        assert re.search(r'<a href="chapter-05-91-glossary.html">\s*B\. Glossary\s*</a>', page)
+        index = re.sub(r"\s+", " ", index)
+        assert ">Appendix A</a>" in index and ">Ch. 1</a>" in index and ">Preface</a>" in index
+
+
+def test_front_matter_and_appendices_left_out_of_discovered_chapters():
+    with tempfile.TemporaryDirectory() as book_dir:
+        _write_parts_book(book_dir, "title: M\nfront_matter: 00-preface.md\n"
+                          "appendices: [90-maths.md, 91-glossary.md]\n", MATTER_FILES)
+        config = BookConfig.load(book_dir)
+        assert [(c.stem, c.label) for c in config.chapters] == [
+            ("00-preface", ""), ("01-one", "Chapter 1"), ("02-two", "Chapter 2"),
+            ("90-maths", "Appendix A"), ("91-glossary", "Appendix B")]
+
+
+def test_matter_lists_reject_nested_entries():
+    with tempfile.TemporaryDirectory() as book_dir:
+        with open(os.path.join(book_dir, "book.yaml"), "w", encoding="utf-8") as f:
+            f.write("appendices:\n  - part: A\n")
+        with pytest.raises(ValueError, match="appendices must be a list of file names"):
+            BookConfig.load(book_dir)

@@ -20,6 +20,57 @@ class ChapterInfo:
     number: int
     title: str
     html_filename: str
+    part: Optional[int] = None  # number of the part the chapter belongs to
+    # What readers see as the chapter's number: "3" for chapters (counting only
+    # chapters), "A" for appendices, None for unnumbered front matter. `number`
+    # stays the position in the book, used for file names and anchors.
+    ordinal: Optional[str] = None
+    # "Chapter 3", "Appendix A", or "" for front matter
+    label: str = ""
+
+    kind = "chapter"
+
+    @property
+    def nav_title(self) -> str:
+        return self.title
+
+
+def letter_ordinal(n: int) -> str:
+    """1 -> "A", 26 -> "Z", 27 -> "AA"."""
+    out = ""
+    while n > 0:
+        n, rem = divmod(n - 1, 26)
+        out = chr(ord("A") + rem) + out
+    return out
+
+
+def roman_numeral(n: int) -> str:
+    """1 -> "I", 4 -> "IV", 14 -> "XIV"."""
+    out = ""
+    for value, sym in [(1000, "M"), (900, "CM"), (500, "D"), (400, "CD"), (100, "C"), (90, "XC"),
+                       (50, "L"), (40, "XL"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I")]:
+        while n >= value:
+            out += sym
+            n -= value
+    return out
+
+
+@dataclass
+class PartInfo:
+    """A group of chapters, declared in book.yaml as
+    `- part: "Title"` with its own `chapters:` list and an optional `intro:` file."""
+    number: int
+    title: str
+    label: str          # "Part II"
+    html_filename: str  # the part's opener page in the web reader
+    intro_path: Optional[str] = None
+    chapters: List[ChapterInfo] = field(default_factory=list)
+
+    kind = "part"
+
+    @property
+    def nav_title(self) -> str:
+        return f"{self.label}: {self.title}" if self.title else self.label
 
 
 @dataclass
@@ -58,7 +109,18 @@ class BookConfig:
     copy_files: List[str] = field(default_factory=list)
     abc_player: bool = True
     abc_swing: int = 0
+    part_label: str = "Part"
+    appendix_label: str = "Appendix"
     chapters: List[ChapterInfo] = field(default_factory=list)
+    parts: List[PartInfo] = field(default_factory=list)
+
+    # Parts and chapters in reading order: a part's opener page comes right
+    # before its first chapter
+    pages: List[Any] = field(default_factory=list)
+
+    @property
+    def has_parts(self) -> bool:
+        return bool(self.parts)
 
     @classmethod
     def load(cls, book_dir: str, overrides: Optional[Dict[str, Any]] = None) -> "BookConfig":
@@ -169,25 +231,103 @@ class BookConfig:
         abc_swing = int(data.get("abc_swing", 0) or 0)
 
         # Discover chapters
+        # front_matter: unnumbered pages before the chapters (preface, foreword)
+        # appendices: lettered pages after them (Appendix A, B, ...)
         explicit_chapters = data.get("chapters")
-        discovered_files: List[str] = []
+        part_label = str(data.get("part_label", "Part"))
+        appendix_label = str(data.get("appendix_label", "Appendix"))
+        # (file path or PartInfo, part number or None, section) in reading order,
+        # section being "front", "main" or "appendix"
+        discovered_files: List[tuple] = []
+        parts: List[PartInfo] = []
+        section = "main"
 
-        if explicit_chapters and isinstance(explicit_chapters, list):
-            for ch in explicit_chapters:
-                p = os.path.join(book_dir, ch) if not os.path.isabs(ch) else ch
+        def resolve(rel: str) -> str:
+            return os.path.join(book_dir, rel) if not os.path.isabs(rel) else rel
+
+        def matter_files(key: str) -> List[str]:
+            entries = data.get(key) or []
+            if isinstance(entries, str):
+                entries = [entries]
+            if not isinstance(entries, list) or any(isinstance(e, (dict, list)) for e in entries):
+                raise ValueError(f"{key} must be a list of file names")
+            return [resolve(str(e)) for e in entries]
+
+        front_files = matter_files("front_matter")
+        appendix_files = matter_files("appendices")
+
+        def add_files(entries, part_number):
+            for ch in entries:
+                if isinstance(ch, dict):
+                    if part_number is not None:
+                        raise ValueError(f"Parts cannot be nested: part {part_number} contains {ch!r}")
+                    add_part(ch)
+                    continue
+                p = resolve(str(ch))
                 if os.path.exists(p):
-                    discovered_files.append(p)
+                    discovered_files.append((p, part_number, section))
+
+        def add_part(entry):
+            if "part" not in entry:
+                raise ValueError(
+                    f"chapters entry {entry!r} must be a file name or a part: "
+                    "{part: \"Title\", chapters: [...]}")
+            number = len(parts) + 1
+            intro = entry.get("intro")
+            intro_path = None
+            if intro:
+                intro_path = resolve(str(intro))
+                if not os.path.exists(intro_path):
+                    raise ValueError(f"Intro file '{intro}' of part {number} not found")
+            sub = entry.get("chapters") or []
+            if not isinstance(sub, list):
+                raise ValueError(f"The chapters of part {number} must be a list")
+            parts.append(PartInfo(
+                number=number,
+                title=str(entry.get("part") or ""),
+                label=f"{part_label} {roman_numeral(number)}",
+                html_filename=f"part-{number:02d}.html",
+                intro_path=intro_path,
+            ))
+            # A part's place in the reading order is kept even if it has no chapters
+            discovered_files.append((parts[-1], None, section))
+            add_files(sub, number)
+
+        section = "front"
+        add_files(front_files, None)
+        section = "main"
+        if explicit_chapters and isinstance(explicit_chapters, list):
+            add_files(explicit_chapters, None)
         else:
             all_md = sorted(glob.glob(os.path.join(book_dir, "*.md")))
-            # Exclude readme or generated index
+            listed = {os.path.normpath(p) for p in front_files + appendix_files}
+            # Exclude readme or generated index, and front matter and appendices
             for p in all_md:
                 base = os.path.basename(p).lower()
-                if base in ["readme.md", "summary.md", "_index.md"]:
+                if base in ["readme.md", "summary.md", "_index.md"] or os.path.normpath(p) in listed:
                     continue
-                discovered_files.append(p)
+                discovered_files.append((p, None, section))
+        section = "appendix"
+        add_files(appendix_files, None)
 
         chapters: List[ChapterInfo] = []
-        for idx, file_path in enumerate(discovered_files, 1):
+        pages: List[Any] = []
+        counts = {"main": 0, "appendix": 0}
+        for entry, part_number, page_section in discovered_files:
+            if isinstance(entry, PartInfo):
+                pages.append(entry)
+                continue
+            file_path = entry
+            idx = len(chapters) + 1
+            ordinal, label = None, ""
+            if page_section == "main":
+                counts["main"] += 1
+                ordinal = str(counts["main"])
+                label = f"Chapter {ordinal}"
+            elif page_section == "appendix":
+                counts["appendix"] += 1
+                ordinal = letter_ordinal(counts["appendix"])
+                label = f"{appendix_label} {ordinal}"
             fname = os.path.basename(file_path)
             stem = os.path.splitext(fname)[0]
             # Extract title from first H1 in file, or fallback to clean stem
@@ -205,14 +345,21 @@ class BookConfig:
                 ch_title = stem.replace("-", " ").replace("_", " ").title()
 
             html_filename = f"chapter-{idx:02d}-{stem}.html"
-            chapters.append(ChapterInfo(
+            chapter = ChapterInfo(
                 file_path=file_path,
                 filename=fname,
                 stem=stem,
                 number=idx,
                 title=ch_title,
-                html_filename=html_filename
-            ))
+                html_filename=html_filename,
+                part=part_number,
+                ordinal=ordinal,
+                label=label,
+            )
+            chapters.append(chapter)
+            pages.append(chapter)
+            if part_number is not None:
+                parts[part_number - 1].chapters.append(chapter)
 
         return cls(
             book_dir=book_dir,
@@ -249,5 +396,9 @@ class BookConfig:
             copy_files=[str(p) for p in copy_files],
             abc_player=abc_player,
             abc_swing=abc_swing,
-            chapters=chapters
+            part_label=part_label,
+            appendix_label=appendix_label,
+            chapters=chapters,
+            parts=parts,
+            pages=pages,
         )

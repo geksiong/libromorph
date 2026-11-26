@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>{{ current_chapter.title }} · {{ config.title }}</title>
+  <title>{{ current_chapter.nav_title }} · {{ config.title }}</title>
   
   <!-- LibroMorph CSS -->
   <link rel="stylesheet" href="assets/css/base.css">
@@ -75,12 +75,21 @@
         <li class="sidebar-toc-item">
           <a href="index.html">📖 Book Overview &amp; Cover</a>
         </li>
-        {% for ch in chapters %}
-        <li class="sidebar-toc-item {% if ch.html_filename == current_chapter.html_filename %}active{% endif %}">
-          <a href="{{ ch.html_filename }}">
-            {{ ch.number }}. {{ ch.title }}
+        {% for page in pages %}
+        {% if page.kind == 'part' %}
+        <li class="sidebar-toc-item sidebar-toc-part {% if page.html_filename == current_chapter.html_filename %}active{% endif %}">
+          <a href="{{ page.html_filename }}">
+            <span class="toc-part-label">{{ page.label }}</span>
+            <span class="toc-part-name">{{ page.title }}</span>
           </a>
         </li>
+        {% else %}
+        <li class="sidebar-toc-item {% if page.part %}in-part{% endif %} {% if page.html_filename == current_chapter.html_filename %}active{% endif %}">
+          <a href="{{ page.html_filename }}">
+            {% if page.ordinal %}{{ page.ordinal }}. {% endif %}{{ page.title }}
+          </a>
+        </li>
+        {% endif %}
         {% endfor %}
         {% if has_index %}
         <li class="sidebar-toc-item {% if current_chapter.html_filename == 'book-index.html' %}active{% endif %}">
@@ -102,8 +111,8 @@
     <nav class="chapter-nav-footer">
       {% if prev_chapter %}
       <a href="{{ prev_chapter.html_filename }}" class="nav-card prev">
-        <span class="nav-card-label">← Previous Chapter</span>
-        <span class="nav-card-title">{{ prev_chapter.title }}</span>
+        <span class="nav-card-label">← Previous {{ 'Part' if prev_chapter.kind == 'part' else 'Chapter' }}</span>
+        <span class="nav-card-title">{{ prev_chapter.nav_title }}</span>
       </a>
       {% else %}
       <a href="index.html" class="nav-card prev">
@@ -114,8 +123,8 @@
 
       {% if next_chapter %}
       <a href="{{ next_chapter.html_filename }}" class="nav-card next">
-        <span class="nav-card-label">Next Chapter →</span>
-        <span class="nav-card-title">{{ next_chapter.title }}</span>
+        <span class="nav-card-label">Next {{ 'Part' if next_chapter.kind == 'part' else 'Chapter' }} →</span>
+        <span class="nav-card-title">{{ next_chapter.nav_title }}</span>
       </a>
       {% elif has_index and current_chapter.html_filename != 'book-index.html' %}
       <a href="book-index.html" class="nav-card next">

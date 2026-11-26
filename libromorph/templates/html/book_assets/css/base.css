@@ -740,3 +740,20 @@ ruby rp {
   from { opacity: 0; transform: translateY(-4px); }
   to { opacity: 1; transform: translateY(0); }
 }
+
+/* Part openers: "Part II" over the part's name */
+h1.part-title {
+  text-align: center;
+  margin: 3em 0 1.5em;
+}
+h1.part-title .part-label {
+  display: block;
+  font-size: 0.55em;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  opacity: 0.7;
+  margin-bottom: 0.4em;
+}
+h1.part-title .part-sep {
+  display: none;
+}

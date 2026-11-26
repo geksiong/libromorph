@@ -112,6 +112,33 @@ local function rewrite_links(block, source)
   })
 end
 
+-- EPUB books with parts: a part is a level-1 heading, so the headings of
+-- each chapter in a part move down one level (its chapter-start marker
+-- carries heading-shift="1"). Runs before the link pass removes the markers.
+local function shift_part_headings(doc)
+  local shift = 0
+  local changed = false
+  for i, block in ipairs(doc.blocks) do
+    if block.t == "Div" and block.classes:includes("libromorph-chapter-start") then
+      shift = tonumber(block.attributes["heading-shift"] or "0") or 0
+    elseif shift > 0 then
+      local function lower(h)
+        -- Themes style a chapter's title by this class once it is no longer an h1
+        if h.level == 1 and not h.classes:includes("chapter-title") then
+          h.classes:insert("chapter-title")
+        end
+        h.level = math.min(h.level + shift, 6)
+        return h
+      end
+      -- walk_block reaches nested headings (in callouts etc.), not the block itself
+      local walked = pandoc.walk_block(block, { Header = lower })
+      doc.blocks[i] = walked.t == "Header" and lower(walked) or walked
+      changed = true
+    end
+  end
+  return changed and doc or nil
+end
+
 -- First filter pass: rewrite chapter links (and, for EPUB, place each
 -- chapter's start anchor right after its first heading, so it lands in the
 -- chapter's own file when Pandoc splits the book)
@@ -1370,6 +1397,7 @@ function Div(div)
 end
 
 return {
+  { Pandoc = shift_part_headings },
   { Pandoc = resolve_chapter_links },
   { Inlines = Inlines, CodeBlock = CodeBlock, Div = Div },
 }

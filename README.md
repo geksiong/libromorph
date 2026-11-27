@@ -474,6 +474,10 @@ The web reader bundles both JavaScript libraries, so its diagrams work offline. 
 
 ## Running Tests
 
+pytest is a development dependency. With [uv](https://docs.astral.sh/uv/), `uv run` installs it into the project environment and runs the suite:
+
 ```bash
-pytest -v tests/test_libromorph.py
+uv run pytest -v tests/test_libromorph.py
 ```
+
+Without uv, install it yourself (`pip install pytest`) and run `pytest -v tests/test_libromorph.py`.

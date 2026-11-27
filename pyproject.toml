@@ -35,3 +35,8 @@ libromorph = [
     "templates/**/*",
     "themes/**/*",
 ]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.5",
+]

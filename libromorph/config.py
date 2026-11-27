@@ -110,6 +110,11 @@ class BookConfig:
     abc_player: bool = True
     abc_swing: int = 0
     part_label: str = "Part"
+    # Numbers shown for the first chapter and first part (default 1), so a
+    # volume of a series can continue the series' numbering. Display only:
+    # file names and anchors keep counting from 1.
+    chapter_start: int = 1
+    part_start: int = 1
     appendix_label: str = "Appendix"
     chapters: List[ChapterInfo] = field(default_factory=list)
     parts: List[PartInfo] = field(default_factory=list)
@@ -236,6 +241,15 @@ class BookConfig:
         explicit_chapters = data.get("chapters")
         part_label = str(data.get("part_label", "Part"))
         appendix_label = str(data.get("appendix_label", "Appendix"))
+
+        def start_number(key: str) -> int:
+            value = data.get(key, 1)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(f"{key} must be a whole number of 1 or more, not {value!r}")
+            return value
+
+        chapter_start = start_number("chapter_start")
+        part_start = start_number("part_start")
         # (file path or PartInfo, part number or None, section) in reading order,
         # section being "front", "main" or "appendix"
         discovered_files: List[tuple] = []
@@ -285,7 +299,7 @@ class BookConfig:
             parts.append(PartInfo(
                 number=number,
                 title=str(entry.get("part") or ""),
-                label=f"{part_label} {roman_numeral(number)}",
+                label=f"{part_label} {roman_numeral(number + part_start - 1)}",
                 html_filename=f"part-{number:02d}.html",
                 intro_path=intro_path,
             ))
@@ -322,7 +336,7 @@ class BookConfig:
             ordinal, label = None, ""
             if page_section == "main":
                 counts["main"] += 1
-                ordinal = str(counts["main"])
+                ordinal = str(counts["main"] + chapter_start - 1)
                 label = f"Chapter {ordinal}"
             elif page_section == "appendix":
                 counts["appendix"] += 1
@@ -397,6 +411,8 @@ class BookConfig:
             abc_player=abc_player,
             abc_swing=abc_swing,
             part_label=part_label,
+            chapter_start=chapter_start,
+            part_start=part_start,
             appendix_label=appendix_label,
             chapters=chapters,
             parts=parts,

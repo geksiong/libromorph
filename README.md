@@ -166,6 +166,18 @@ appendix_label: "Appendix"  # optional: the word before the letter ("Appendix A"
 - An EPUB with parts is split into files at second-level headings, so pages outside parts (front matter, appendices) also start a new page at each `##` section.
 - Parts cannot be nested.
 
+#### Continuing numbering across volumes
+
+A book that is one volume of a series can carry on the series' numbering. `chapter_start` sets the number shown for the first chapter and `part_start` the number of the first part (both default to 1):
+
+```yaml
+# Volume 2 starts at Chapter 18, in Part IV
+chapter_start: 18
+part_start: 4
+```
+
+The numbers change everywhere readers see them: the contents page, sidebar, chapter headings, part opening pages, EPUB table of contents and index references ("Ch. 18"). Front matter and appendices are unaffected, and page names (`chapter-01-…`, `part-01.html`) still count from 1. Volumes can share Markdown sources by listing paths outside the book folder (`../shared/chapters/18-identity.md`), but links between files only resolve when both files are in the same book.
+
 ---
 
 ## Markdown Authoring Syntax

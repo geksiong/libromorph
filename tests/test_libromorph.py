@@ -976,6 +976,67 @@ def test_config_part_label_and_books_without_parts():
         assert config.pages == config.chapters
 
 
+def test_config_chapter_and_part_start_numbers():
+    with tempfile.TemporaryDirectory() as book_dir:
+        _write_parts_book(book_dir, PARTS_YAML + "chapter_start: 18\npart_start: 4\n")
+        config = BookConfig.load(book_dir)
+        # Displayed numbers continue a series; positions, file names and anchors do not
+        assert [c.ordinal for c in config.chapters] == ["18", "19", "20", "21", "22"]
+        assert config.chapters[1].label == "Chapter 19"
+        assert [c.number for c in config.chapters] == [1, 2, 3, 4, 5]
+        assert [c.part for c in config.chapters] == [None, 1, 1, 2, None]
+        assert [(p.number, p.label, p.html_filename) for p in config.parts] == [
+            (1, "Part IV", "part-01.html"), (2, "Part V", "part-02.html")]
+        assert config.chapters[0].html_filename == "chapter-01-00-preface.html"
+
+
+def test_start_numbers_leave_front_matter_and_appendices_alone():
+    with tempfile.TemporaryDirectory() as book_dir:
+        _write_parts_book(book_dir, "title: M\nfront_matter: [00-preface.md]\n"
+                          "chapters: [01-one.md, 02-two.md]\n"
+                          "appendices: [90-maths.md]\nchapter_start: 7\n", MATTER_FILES)
+        config = BookConfig.load(book_dir)
+        assert [(c.ordinal, c.label) for c in config.chapters] == [
+            (None, ""), ("7", "Chapter 7"), ("8", "Chapter 8"), ("A", "Appendix A")]
+
+
+@pytest.mark.parametrize("value", ["0", "-2", "x", "1.5", "true"])
+def test_config_rejects_bad_start_numbers(value):
+    for key in ("chapter_start", "part_start"):
+        with tempfile.TemporaryDirectory() as book_dir:
+            _write_parts_book(book_dir, PARTS_YAML + f"{key}: {value}\n")
+            with pytest.raises(ValueError, match=key):
+                BookConfig.load(book_dir)
+
+
+def test_start_numbers_in_built_html_epub_and_index():
+    files = [(name, text + "\nA [Wave]{.index}.\n" if name == "01-sound.md" else text)
+             for name, text in PARTS_FILES]
+    with tempfile.TemporaryDirectory() as tmpdir:
+        book_dir = os.path.join(tmpdir, "book")
+        os.makedirs(book_dir)
+        _write_parts_book(book_dir, PARTS_YAML + "chapter_start: 18\npart_start: 4\n", files)
+        results = BookBuilder(BookConfig.load(book_dir), output_dir=os.path.join(tmpdir, "out")).build()
+
+        html = results["html"]
+        with open(os.path.join(html, "index.html"), encoding="utf-8") as f:
+            landing = f.read()
+        assert re.search(r'toc-ch-num">Chapter 19</span>\s*<span class="toc-ch-name">What Sound Is', landing)
+        assert 'toc-ch-num">Part IV</span>' in landing
+        assert "Chapter 1<" not in landing and "Part I<" not in landing
+        with open(os.path.join(html, "chapter-02-01-sound.html"), encoding="utf-8") as f:
+            assert "19. What Sound Is" in f.read()
+        with open(os.path.join(html, "book-index.html"), encoding="utf-8") as f:
+            index_page = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", f.read()))
+        assert re.search(r"Wave — Ch\. 19\b", index_page)
+
+        with zipfile.ZipFile(results["epub"]) as z:
+            nav = z.read("EPUB/nav.xhtml").decode("utf-8")
+        toc = re.sub(r"<span[^>]*>|</span>", "", nav)
+        assert ">Part IV: Sound &amp; Signals</a>" in toc
+        assert ">Part V: Building Blocks</a>" in toc
+
+
 @pytest.mark.parametrize("yaml_text, message", [
     ("chapters:\n  - part: A\n    chapters:\n      - part: B\n", "cannot be nested"),
     ("chapters:\n  - title: A\n", "must be a file name or a part"),

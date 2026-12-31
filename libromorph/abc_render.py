@@ -87,7 +87,7 @@ def resolve_renderer(choice: str) -> Optional[str]:
             if reason is None:
                 return name
             reasons.append(f"  - {name}: {reason}")
-        print("[LibroMorph] Warning: no ABC renderer available; EPUB scores will be shown as text.\n"
+        print("[LibroMorph] Warning: no ABC renderer available; scores will be shown as text.\n"
               + "\n".join(reasons))
         return None
     reason = check_renderer(choice)

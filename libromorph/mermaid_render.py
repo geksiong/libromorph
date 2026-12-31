@@ -84,7 +84,7 @@ def resolve_renderer(choice: str) -> Optional[str]:
             if reason is None:
                 return name
             reasons.append(f"  - {name}: {reason}")
-        print("[LibroMorph] Warning: no Mermaid renderer available; EPUB diagrams will be shown as text.\n"
+        print("[LibroMorph] Warning: no Mermaid renderer available; diagrams will be shown as text.\n"
               + "\n".join(reasons))
         return None
     reason = check_renderer(choice)

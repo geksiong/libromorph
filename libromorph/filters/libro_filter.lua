@@ -3,7 +3,10 @@
 -- Index anchors, ABC music notation, Mermaid diagrams, chord diagrams, rhythm
 -- grids, and writing-mode islands.
 
-local is_epub = (FORMAT:match("^epub") ~= nil)
+-- Slides (see slides.py) use the EPUB form of every block, without page scripts,
+-- except that SVGs drawn by this filter stay inline to follow the color mode
+local is_slides = os.getenv("LIBROMORPH_SLIDES") == "1"
+local is_epub = is_slides or (FORMAT:match("^epub") ~= nil)
 local quiz_counter = 0
 local abc_counter = 0
 local mermaid_counter = 0
@@ -728,7 +731,7 @@ local function chord_block(block)
     ))
   end
 
-  if is_epub then
+  if is_epub and not is_slides then
     -- EPUB: embed each diagram as an SVG image (via the media bag), since
     -- inline SVG and currentColor aren't reliable across reading systems
     local images = {}
@@ -1122,7 +1125,7 @@ local function rhythm_grid_block(block)
   local links = is_epub and abc_audio_links(block.text) or ""
 
   if block.classes:includes('circle') then
-    if is_epub then
+    if is_epub and not is_slides then
       local svg = rhythm_grid_circle_svg(grid, "#1e1e1e")
       local path = "rhythm-grid-" .. pandoc.utils.sha1(svg) .. ".svg"
       pandoc.mediabag.insert(path, "image/svg+xml", svg)

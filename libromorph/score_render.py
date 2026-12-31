@@ -71,7 +71,7 @@ def _resolve(engine: str, choice: str) -> Optional[str]:
     if reason is None:
         return renderer
     if choice == "auto":
-        print(f"[LibroMorph] Warning: no {engine} renderer available; EPUB scores will be shown as text.\n"
+        print(f"[LibroMorph] Warning: no {engine} renderer available; scores will be shown as text.\n"
               f"  - {renderer}: {reason}")
         return None
     raise RenderError(f"{engine} renderer '{choice}' is unavailable: {reason}.\n  To fix: {INSTALL_HINT}")

@@ -7,6 +7,7 @@
 ## Features
 
 - 📖 **Dual-Target Compilation**: Converts a single source folder of Markdown chapters into both standalone **EPUB 3** files and interactive static **HTML book websites**.
+- 🖥 **Slidev Slides**: Turns deck files written in [Slidev](https://sli.dev) Markdown into ready-to-run Slidev projects, with LibroMorph's scores, diagrams, callouts and furigana drawn into the slides.
 - 🎨 **Five Genre-Specific Themes**:
   - `classic-novel`: Elegant literary serif, first-line indents, chapter header flourishes, dropcaps, fleurons (`❦`).
   - `technical`: Clean sans-serif, syntax-highlighted code blocks, admonitions (`note`, `tip`, `warning`, `theorem`), structured formula display.
@@ -64,6 +65,9 @@ libromorph build demo-book --theme cjk-vertical --vertical
 # Output only EPUB or only HTML
 libromorph build demo-book -f epub
 libromorph build demo-book -f html -o ./public
+
+# Prepare the Slidev slide decks listed in book.yaml (not part of the default build)
+libromorph build demo-book -f slides
 ```
 
 ### 2. Preview the HTML Website
@@ -181,6 +185,41 @@ part_start: 4
 ```
 
 The numbers change everywhere readers see them: the contents page, sidebar, chapter headings, part opening pages, EPUB table of contents and index references ("Ch. 18"). Front matter and appendices are unaffected, and page names (`chapter-01-…`, `part-01.html`) still count from 1. Volumes can share Markdown sources by listing paths outside the book folder (`../shared/chapters/18-identity.md`), but links between files only resolve when both files are in the same book.
+
+---
+
+## Slidev Slides
+
+Decks are separate files in [Slidev's Markdown](https://sli.dev/guide/syntax), listed under `slides:` in `book.yaml`. They are never treated as chapters:
+
+```yaml
+slides:
+  - slides/01-intro.md
+  - slides/02-harmony.md
+```
+
+`libromorph build my-book -f slides` writes one Slidev project per deck. The default build leaves decks out. LibroMorph itself needs no Node.js for this, but running a deck does (Node.js 22.22 or later):
+
+```bash
+cd my-book/dist/slides/01-intro
+npm install
+npx slidev                  # present, with live reload
+npx slidev build            # static website in dist/
+npx slidev export           # PDF (Slidev asks for the packages it needs)
+```
+
+Everything Slidev understands is passed on unchanged: layouts, clicks, notes, components, code blocks, math and ` ```mermaid `. On top of that, a deck can use:
+
+- **Scores and diagrams**: `abc`, `jianpu`, `abctab`, `fretboard`, `fretdrom`, `chord` and `rhythm-grid` blocks. They are drawn as for EPUB, with the same `*_renderer` settings and requirements, so scores are images without a player.
+- **`:::` blocks**: callouts, `hint`, `solution`, `quiz` (with a click-to-reveal answer) and `vertical`. Each must be closed on the slide it starts on. The contents of a quiz go through Pandoc, so Slidev components and clicks don't work inside it.
+- **Furigana and tate-chū-yoko**: `{漢字|かんじ}`, `{tcy:42}` and their span forms. Index marks are removed, since a deck has no index.
+
+Images with relative paths (`![](images/a.png)`, `src="images/a.png"`, or `image: images/a.png` in a slide's frontmatter) are found from the file that names them and copied into the project. Other Markdown files can be imported with Slidev's `src:`, and may use the same syntax.
+
+Slidev's own files next to a deck (`public/`, `components/`, `layouts/`, `styles/`, `setup/`, `snippets/`, `style.css`, `global-top.vue`, `vite.config.ts`, …) are copied into the project and shared by all decks in that folder. The generated `package.json` lists the packages of the deck's theme, addons and features; a `package.json` next to the deck is merged in and wins. LibroMorph's book themes don't apply to slides: choose a [Slidev theme](https://sli.dev/resources/theme-gallery) with `theme:` in the deck.
+
+> [!NOTE]
+> The project folders are build output. Edit the deck file, not `slides.md` in `dist/`, and build again: `npx slidev` picks up the change, and `node_modules` is kept.
 
 ---
 

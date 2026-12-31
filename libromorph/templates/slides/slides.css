@@ -1,0 +1,47 @@
+/* Slides: tighter spacing than a book page, scores that fit on a slide, and
+   Slidev's dark mode (html.dark) */
+.slidev-layout .callout,
+.slidev-layout .reveal,
+.slidev-layout .quiz-card,
+.slidev-layout .abc-score,
+.slidev-layout .lm-score,
+.slidev-layout .chord-diagrams,
+.slidev-layout .rhythm-grid,
+.slidev-layout .lm-fret-diagram {
+  margin: 0.8em 0;
+}
+.slidev-layout .callout-header { padding: 6px 14px; }
+.slidev-layout .callout-content { padding: 8px 14px; }
+.slidev-layout .abc-score img,
+.slidev-layout .lm-score img,
+.slidev-layout .lm-fret-diagram img {
+  display: block;
+  margin: 0 auto;
+  max-width: 100%;
+  max-height: 340px;
+}
+.slidev-layout .rhythm-grid-circle svg { max-width: 260px; }
+
+/* Scores and fretboards are images drawn in dark ink: keep them on a light card */
+html.dark .lm-fret-diagram img {
+  background: #fefefe;
+  border-radius: 6px;
+}
+html.dark .abc-score pre,
+html.dark .lm-score pre { color: #1e293b; }
+html.dark {
+  --lm-bg-color: #121316;
+  --lm-callout-bg: #18191d;
+  --lm-card-bg: #18191d;
+  --lm-quiz-head-bg: #20232a;
+  --lm-quiz-head-color: #f1f5f9;
+  --lm-ruby-color: #a0aec0;
+}
+html.dark .callout-header { color: #e2e8f0; }
+html.dark .reveal,
+html.dark .quiz-card { border-color: #2e3138; }
+html.dark .reveal-summary { color: #f1f5f9; }
+html.dark .rhythm-grid .rg-table thead th:not(.rg-label) { background: #20232a; }
+html.dark .quiz-opt-marker { color: #a0aec0; }
+html.dark .quiz-reveal-btn { color: #90cdf4; }
+html.dark .quiz-correct-answer { color: #68d391; }

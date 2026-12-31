@@ -15,6 +15,7 @@ from .config import BookConfig, ChapterInfo, PartInfo
 from .indexer import BookIndexer
 from .cover import generate_cover_image
 from . import abc_render, abc_audio, mermaid_render, fretboard_render, score_render
+from .slides import build_decks
 from .render_utils import RenderError, content_hash, extract_blocks_in_order
 
 
@@ -204,14 +205,24 @@ class BookBuilder:
         self.config.cover = cover_path
         return cover_path
 
-    def build(self, target_format: str = "all") -> Dict[str, str]:
+    def build(self, target_format: str = "all") -> Dict[str, Any]:
         """
         Builds the book.
-        target_format: 'epub', 'html', or 'all'.
-        Returns a dict of output file/folder paths.
+        target_format: 'epub', 'html', 'all' (EPUB and HTML) or 'slides'.
+        Returns a dict of output file/folder paths (a list of folders for 'slides').
         """
         os.makedirs(self.output_dir, exist_ok=True)
         results = {}
+
+        # Slides are built from their own files and need no chapters or cover
+        if target_format == "slides":
+            if not self.config.slides:
+                raise BuildError("No slide decks: list the deck files under 'slides:' in book.yaml.")
+            try:
+                results["slides"] = build_decks(self.config, self.output_dir, SVG_BLOCK_TYPES)
+            except RenderError as e:
+                raise BuildError(str(e))
+            return results
 
         if not self.config.chapters:
             raise BuildError(f"No markdown chapters found in '{self.config.book_dir}'.")

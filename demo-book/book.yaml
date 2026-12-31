@@ -18,3 +18,7 @@ index:
   title: "Index of Subjects and Names"
 
 math: "auto"
+
+# Slidev decks, built with: libromorph build demo-book -f slides
+slides:
+  - slides/libromorph-tour.md

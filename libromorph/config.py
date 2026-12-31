@@ -125,6 +125,9 @@ class BookConfig:
     # before its first chapter
     pages: List[Any] = field(default_factory=list)
 
+    # Slidev decks (absolute paths), built with `-f slides`
+    slides: List[str] = field(default_factory=list)
+
     @property
     def has_parts(self) -> bool:
         return bool(self.parts)
@@ -273,6 +276,13 @@ class BookConfig:
 
         front_files = matter_files("front_matter")
         appendix_files = matter_files("appendices")
+        slides = [os.path.normpath(p) for p in matter_files("slides")]
+        deck_names = [os.path.splitext(os.path.basename(p))[0] for p in slides]
+        for p, name in zip(slides, deck_names):
+            if not os.path.isfile(p):
+                raise ValueError(f"Slides file '{os.path.relpath(p, book_dir)}' not found")
+            if deck_names.count(name) > 1:
+                raise ValueError(f"slides: two decks are named '{name}'; deck file names must differ")
 
         def add_files(entries, part_number):
             for ch in entries:
@@ -318,8 +328,8 @@ class BookConfig:
             add_files(explicit_chapters, None)
         else:
             all_md = sorted(glob.glob(os.path.join(book_dir, "*.md")))
-            listed = {os.path.normpath(p) for p in front_files + appendix_files}
-            # Exclude readme or generated index, and front matter and appendices
+            listed = {os.path.normpath(p) for p in front_files + appendix_files + slides}
+            # Exclude readme or generated index, front matter, appendices and slides
             for p in all_md:
                 base = os.path.basename(p).lower()
                 if base in ["readme.md", "summary.md", "_index.md"] or os.path.normpath(p) in listed:
@@ -423,4 +433,5 @@ class BookConfig:
             chapters=chapters,
             parts=parts,
             pages=pages,
+            slides=slides,
         )

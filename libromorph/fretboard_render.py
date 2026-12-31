@@ -27,7 +27,7 @@ def resolve_fretboard_renderer(choice):
     reason = check_playwright()
     if reason:
         if choice == "auto":
-            print("[LibroMorph] Warning: no fretboard.js EPUB renderer: %s" % reason)
+            print("[LibroMorph] Warning: no fretboard.js renderer: %s" % reason)
             return None
         raise RenderError("fretboard.js renderer is unavailable: %s" % reason)
     return "fretboard-js"
@@ -40,7 +40,7 @@ def resolve_fretdrom_renderer(choice):
         raise RenderError("Unknown fretdrom_renderer '%s'. Choose auto, fretdrom or none" % choice)
     if not shutil.which("fretdrom"):
         if choice == "auto":
-            print("[LibroMorph] Warning: fretdrom CLI unavailable; EPUB diagrams will show source")
+            print("[LibroMorph] Warning: fretdrom CLI unavailable; diagrams will show source")
             return None
         raise RenderError("fretdrom CLI unavailable; install with `npm install -g fretdrom`")
     return "fretdrom"

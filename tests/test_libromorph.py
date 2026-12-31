@@ -2,6 +2,7 @@
 tests/test_libromorph.py: Test suite covering filters, indexer, cover generator, and full builder.
 """
 
+import json
 import os
 import re
 import shutil
@@ -10,7 +11,7 @@ import subprocess
 import zipfile
 import pytest
 from libromorph.config import BookConfig
-from libromorph.builder import BookBuilder
+from libromorph.builder import BookBuilder, BuildError
 from libromorph.indexer import BookIndexer, slugify
 from libromorph.cover import generate_cover_image
 from libromorph import abc_render, abc_audio, mermaid_render, fretboard_render, score_render
@@ -1347,3 +1348,187 @@ def test_matter_lists_reject_nested_entries():
             f.write("appendices:\n  - part: A\n")
         with pytest.raises(ValueError, match="appendices must be a list of file names"):
             BookConfig.load(book_dir)
+
+
+def _build_deck(tmp_path, deck, files=None, extra_yaml=""):
+    """Builds one deck without a browser; returns (project folder, slides.md)."""
+    book = tmp_path / "book"
+    for name, text in {"slides/talk.md": deck, **(files or {})}.items():
+        path = book / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    (book / "book.yaml").write_text(
+        "title: T\nslides: [slides/talk.md]\nabc_renderer: none\njianpu_renderer: none\n" + extra_yaml)
+    config = BookConfig.load(str(book))
+    result = BookBuilder(config, str(tmp_path / "out")).build("slides")
+    assert list(result) == ["slides"]
+    project = result["slides"][0]
+    with open(os.path.join(project, "slides.md"), encoding="utf-8") as f:
+        return project, f.read()
+
+
+SLIDEV_ONLY = """---
+theme: seriph
+title: Deck
+---
+
+# One {.big}
+
+---
+layout: two-cols
+class: text-center
+---
+
+<v-click at="1">
+
+- a $\\{x|x>0\\}$ and `{a|b}` and {{ a|b }}
+
+</v-click>
+
+::right::
+
+```ts {1|2-3|all} twoslash
+const a = 1
+::: tip
+---
+```
+
+````md magic-move
+```chord
+C x32010
+```
+````
+
+$$
+\\{a|b\\}
+$$
+
+<!--
+Notes with {a|b}
+---
+::: tip
+-->
+"""
+
+
+def test_slides_pass_slidev_markdown_unchanged(tmp_path):
+    _, out = _build_deck(tmp_path, SLIDEV_ONLY)
+    assert out == SLIDEV_ONLY
+
+
+def test_slides_convert_libromorph_syntax(tmp_path):
+    _, out = _build_deck(tmp_path, """# One
+
+{花間|huā jiān} [東京]{.ruby ruby="とうきょう"} {tcy:42} [term]{.index}{index: "x"}
+
+- item
+
+  ::: {.tip title="Look"}
+  Inside $x$
+
+  ```python {1|2}
+  a
+  ```
+  :::
+
+```{.abc #tune}
+X:1
+T:Tune
+
+K:C
+"{{x}}"C |
+```
+
+```chord
+C x32010
+```
+
+::: quiz
+**Q?**
+
+- [ ] no
+- [x] yes
+:::
+
+```{.mermaid alt="Flow"}
+graph LR
+```
+""")
+    assert "<ruby>花間<rp>(</rp><rt>huā jiān</rt><rp>)</rp></ruby> <ruby>東京" in out
+    assert '<span class="tcy">42</span> term\n' in out
+    # Callout: indented HTML around contents left to Slidev
+    assert '\n  <div class="callout callout-tip">' in out and "Look</span>" in out
+    assert "  Inside $x$\n\n  ```python {1|2}\n" in out
+    # Blocks are single lines (a blank line would end the HTML) that Vue won't interpolate
+    line = next(l for l in out.split("\n") if 'id="tune"' in l)
+    assert line.endswith("</div>") and "T:Tune&#10;&#10;K:C" in line and "{{" not in out
+    assert "currentColor" in out and "font-size=" not in out and "font-size:16px" in out
+    assert "epub-quiz" in out and "Option B: yes" in out
+    assert "```mermaid\ngraph LR" in out
+    assert "\0" not in out and "LIBROMORPHCONTENT" not in out
+
+
+def test_slides_files_imports_and_project(tmp_path):
+    project, out = _build_deck(tmp_path, """---
+theme: ../theme
+addons: [mermaid, foo]
+image: ../images/a.png
+---
+
+![A](../images/a.png "Title") <img src="b c.png"> ![x](https://x.org/a.png) ![y](/pub.png)
+
+---
+src: ./pages/*.md#1
+---
+""", {
+        "images/a.png": "a", "slides/b c.png": "b", "slides/public/pub.png": "p",
+        "slides/pages/two.md": "# Two\n\n![A](../../images/a.png) {猫|ねこ} $x$\n",
+        "slides/style.css": "h1 { color: red }", "slides/package.json": '{"dependencies": {"vue": "3.5.1"}}',
+    })
+    assert "image: /files/images/a.png" in out
+    assert '![A](/files/images/a.png "Title") <img src="/files/slides/b%20c.png">' in out
+    assert "![x](https://x.org/a.png) ![y](/pub.png)" in out
+    assert "src: /pages/slides/pages/*.md#1" in out
+    for name in ("files/images/a.png", "files/slides/b c.png", "pub.png"):
+        assert os.path.isfile(os.path.join(project, "public", name))
+    with open(os.path.join(project, "pages/slides/pages/two.md"), encoding="utf-8") as f:
+        page = f.read()
+    assert "(/files/images/a.png) <ruby>" in page
+    theme = re.search(r"theme: (.*)", out).group(1)
+    assert os.path.normpath(os.path.join(project, theme)) == str(tmp_path / "book" / "theme")
+    with open(os.path.join(project, "package.json")) as f:
+        deps = json.load(f)["dependencies"]
+    assert deps["vue"] == "3.5.1" and "slidev-addon-foo" in deps
+    assert {"@slidev/cli", "@slidev/addon-katex", "@slidev/addon-mermaid"} <= set(deps)
+    with open(os.path.join(project, "style.css")) as f:
+        assert f.read() == '@import "./libromorph.css";\nh1 { color: red }'
+
+
+def test_slides_errors(tmp_path):
+    for n, (deck, message) in enumerate([
+        ("# A\n\n::: tip\nx\n\n---\n\n# B\n", r"talk\.md:3: ':::' block is not closed"),
+        ("::: quiz\nx\n", r"talk\.md:1: ':::' block is not closed"),
+        ("---\nsrc: ./none.md\n---\n", r"talk\.md:2: slides file './none\.md' not found"),
+        ("```abc {scale: 2}\nX:1\n```\n", "could not read the attributes"),
+    ]):
+        with pytest.raises(BuildError, match=message):
+            _build_deck(tmp_path / str(n), deck)
+
+
+def test_slides_config(tmp_path):
+    (tmp_path / "talk.md").write_text("# Talk")
+    (tmp_path / "ch.md").write_text("# Ch")
+    book = tmp_path / "book.yaml"
+    book.write_text("title: T\nslides: talk.md\n")
+    config = BookConfig.load(str(tmp_path))
+    assert [c.filename for c in config.chapters] == ["ch.md"]
+    assert config.slides == [str(tmp_path / "talk.md")]
+    book.write_text("slides: [no.md]\n")
+    with pytest.raises(ValueError, match="'no.md' not found"):
+        BookConfig.load(str(tmp_path))
+    book.write_text("slides: [talk.md, ./talk.md]\n")
+    with pytest.raises(ValueError, match="two decks are named 'talk'"):
+        BookConfig.load(str(tmp_path))
+    book.write_text("title: T\n")
+    with pytest.raises(BuildError, match="No slide decks"):
+        BookBuilder(BookConfig.load(str(tmp_path)), str(tmp_path / "out")).build("slides")

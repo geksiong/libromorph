@@ -33,10 +33,11 @@ def create_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command", help="Available commands")
 
     # Command: build
-    build_parser = subparsers.add_parser("build", help="Build an EPUB and/or HTML website from a markdown folder.")
+    build_parser = subparsers.add_parser("build", help="Build an EPUB, HTML website or Slidev slides from a markdown folder.")
     build_parser.add_argument("book_dir", nargs="?", default=".", help="Path to markdown book folder (default: current directory)")
     build_parser.add_argument("-o", "--output-dir", help="Output directory (default: <book_dir>/dist)")
-    build_parser.add_argument("-f", "--format", choices=["all", "epub", "html"], default="all", help="Output format (default: all)")
+    build_parser.add_argument("-f", "--format", choices=["all", "epub", "html", "slides"], default="all",
+                              help="Output format: all (EPUB and HTML, the default), epub, html, or slides (Slidev projects)")
     build_parser.add_argument("-t", "--theme", choices=list(THEMES.keys()), help="Genre style theme")
     build_parser.add_argument("--vertical", action="store_true", help="Enable vertical writing mode (vertical-rl) for CJK text")
     build_parser.add_argument("--horizontal", action="store_true", help="Force horizontal writing mode")
@@ -206,7 +207,10 @@ def main():
             print(f"  Author     : {config.author}")
             print(f"  Genre Theme: {config.theme}")
             print(f"  Vertical   : {'Yes (vertical-rl)' if config.vertical_layout else 'No (horizontal)'}")
-            print(f"  Chapters   : {len(config.chapters)} chapters detected")
+            if args.format == "slides":
+                print(f"  Decks      : {len(config.slides)}")
+            else:
+                print(f"  Chapters   : {len(config.chapters)} chapters detected")
             print(f"========================================================\n")
 
             results = builder.build(target_format=args.format)
@@ -217,6 +221,10 @@ def main():
             if "html" in results:
                 print(f"  • HTML Website  : {results['html']}")
                 print(f"\nTo preview in your browser:\n  libromorph serve {results['html']}\n")
+            for project in results.get("slides", []):
+                print(f"  • Slidev Deck   : {project}")
+            if results.get("slides"):
+                print("\nTo present a deck, run in its folder (needs Node.js):\n  npm install\n  npx slidev\n")
         except BuildError as e:
             print(f"\n[LibroMorph Error] {e}", file=sys.stderr)
             sys.exit(1)

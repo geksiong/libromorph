@@ -821,6 +821,26 @@ def test_score_audio_in_epub(tmp_path, monkeypatch):
     assert "Two:" in content
 
 
+@pytest.mark.skipif(check_playwright() is not None, reason="needs Playwright and Chrome/Chromium")
+def test_part_intro_scores_in_epub(tmp_path):
+    book = tmp_path / "book"
+    book.mkdir()
+    score = "```jianpu\nT:{}\nM:4/4\n| 1 2 3 4 |\n```\n"
+    (book / "intro.md").write_text("Welcome.\n\n" + score.format("Opening"), encoding="utf-8")
+    (book / "01-a.md").write_text("# A\n\n" + score.format("Tune"), encoding="utf-8")
+    (book / "book.yaml").write_text(
+        "title: T\nabc_audio: {formats: [midi], numbering: true}\n"
+        "chapters:\n  - part: One\n    intro: intro.md\n    chapters: [01-a.md]\n", encoding="utf-8")
+    out = tmp_path / "out"
+    epub = BookBuilder(config=BookConfig.load(str(book)), output_dir=str(out)).build("epub")["epub"]
+    assert sorted(p.name for p in (out / "audio" / "midi").iterdir()) == ["01-01-tune.mid", "part01-01-opening.mid"]
+    with zipfile.ZipFile(epub) as archive:
+        content = "".join(archive.read(n).decode("utf-8") for n in archive.namelist() if "/text/ch" in n)
+    assert content.count('class="lm-score-svg"') == 2
+    assert "abc-source" not in content
+    assert 'href="audio/midi/part01-01-opening.mid"' in content
+
+
 def test_score_audio_without_browser(monkeypatch, capsys):
     monkeypatch.setattr(abc_audio, "check_playwright", lambda: "missing")
     monkeypatch.setattr(abc_audio, "check_midi_renderer", lambda name: None)

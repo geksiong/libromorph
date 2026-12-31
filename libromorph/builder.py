@@ -145,17 +145,21 @@ class BookBuilder:
         The chapter number comes from the chapter's file name when it has one
         (05-TANGOS.md, ADVANCED-03-..., BL-05-...), otherwise from its position in
         the book. Tracks count the chapter's distinct scores in order; a score that
-        appears again later keeps the number of its first appearance.
+        appears again later keeps the number of its first appearance. Scores in the
+        intro of a part are numbered apart from the chapters: "part02-01".
         """
         prefixes: Dict[str, str] = {}
         for ch, texts in chapter_blocks:
-            m = re.search(r"\d+", ch.filename)
-            chapter = int(m.group()) if m else ch.number
+            if isinstance(ch, PartInfo):
+                chapter = f"part{ch.number:02d}"
+            else:
+                m = re.search(r"\d+", ch.filename)
+                chapter = f"{int(m.group()) if m else ch.number:02d}"
             track = 0
             for text in texts:
                 if text not in prefixes:
                     track += 1
-                    prefixes[text] = f"{chapter:02d}-{track:02d}"
+                    prefixes[text] = f"{chapter}-{track:02d}"
         return prefixes
 
     def _copy_files(self, dest_dir: str):
@@ -247,15 +251,19 @@ class BookBuilder:
         if target_format in ["all", "epub"]:
             # Check each SVG renderer's dependencies up front, before any rendering
             svg_jobs = []
+            # Part intros can hold scores and diagrams too
+            transformed = {ch.html_filename: md for ch, md in processed_chapters}
+            page_texts = [(page, self._part_intros.get(page.number, "") if isinstance(page, PartInfo)
+                           else transformed[page.html_filename]) for page in self.config.pages]
             try:
                 for name, extract, resolve, render, config_attr, env_var in SVG_BLOCK_TYPES:
-                    texts = [t for _, md in processed_chapters for t in extract(md)]
+                    texts = [t for _, md in page_texts for t in extract(md)]
                     renderer = resolve(getattr(self.config, config_attr)) if texts else None
                     if renderer:
                         svg_jobs.append((name, render, renderer, texts, env_var))
                 # Scores, and rhythm grids that ask for audio (tempo=), in page order
                 chapter_blocks, grid_abc, scores = [], {}, {}
-                for ch, md in processed_chapters:
+                for ch, md in page_texts:
                     texts = []
                     for cls, text, attrs in extract_blocks_in_order(md, ["abc", "rhythm-grid", *score_render.ENGINES]):
                         if cls == "abc":
@@ -270,7 +278,8 @@ class BookBuilder:
                             continue
                         abc, problem = abc_audio.rhythm_grid_to_abc(text, attrs)
                         if problem:
-                            print(f"[LibroMorph] Warning: no audio for rhythm grid in {ch.filename}: {problem}")
+                            print(f"[LibroMorph] Warning: no audio for rhythm grid in "
+                                  f"{ch.label if isinstance(ch, PartInfo) else ch.filename}: {problem}")
                         if abc:
                             grid_abc[text] = abc
                             texts.append(text)

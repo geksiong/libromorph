@@ -67,6 +67,15 @@ def create_parser() -> argparse.ArgumentParser:
     build_parser.add_argument("--abctab-renderer", choices=ABCTAB_RENDERER_CHOICES,
                               help="Render tablature scores to SVG in EPUB (default: auto)")
 
+    build_parser.add_argument("--no-narration", action="store_true",
+                              help="Leave the voice narration out of Slidev decks")
+
+    # Command: narration
+    narration_parser = subparsers.add_parser(
+        "narration", help="Install or remove the optional voice engine for narrated slides (about 330 MB).")
+    narration_parser.add_argument("action", choices=["install", "remove"],
+                                  help="install: download Kokoro and, if missing, ffmpeg; remove: delete them")
+
     # Command: init
     init_parser = subparsers.add_parser("init", help="Initialize a new book project or scaffold a demo book.")
     init_parser.add_argument("directory", nargs="?", default="my-book", help="Destination folder name")
@@ -141,6 +150,20 @@ def main():
         print(f"  • Score PDF : {path}")
         return
 
+    if args.command == "narration":
+        from . import narration
+        try:
+            if args.action == "install":
+                home = narration.install()
+                print(f"✓ Voice engine installed: {narration.folder_size(home) / 1e6:.0f} MB in {home}")
+            else:
+                home = narration.uninstall()
+                print(f"✓ Voice engine removed from {home}" if home else "The voice engine is not installed.")
+        except narration.NarrationError as e:
+            print(f"Error: {e}")
+            sys.exit(1)
+        return
+
     if args.command == "serve":
         serve_path = os.path.abspath(args.path)
         if os.path.isdir(serve_path):
@@ -197,6 +220,9 @@ def main():
             overrides["jianpu_renderer"] = args.jianpu_renderer
         if args.abctab_renderer:
             overrides["abctab_renderer"] = args.abctab_renderer
+
+        if args.no_narration:
+            overrides["narrate"] = False
 
         try:
             config = BookConfig.load(book_dir, overrides=overrides)

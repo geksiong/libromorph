@@ -21,4 +21,10 @@ math: "auto"
 
 # Slidev decks, built with: libromorph build demo-book -f slides
 slides:
-  - slides/libromorph-tour.md
+  - file: slides/libromorph-tour.md
+    narration: slides/libromorph-tour.narration.md
+
+# Voice of the narration (needs: libromorph narration install)
+narration:
+  voice: af_heart
+  speed: 1.0

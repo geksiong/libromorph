@@ -20,6 +20,7 @@ from urllib.parse import quote, unquote
 
 import yaml
 
+from .narration import ADDON_DIR, add_narration
 from .render_utils import RenderError
 
 PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -52,8 +53,10 @@ PROJECT_FILES = ("global-top.vue", "global-bottom.vue", "slide-top.vue", "slide-
                  "custom-nav-controls.vue", "vite.config.ts", "uno.config.ts", "index.html")
 
 # Generated folders inside the project, emptied on each build
-GENERATED = ("pages", "files", os.path.join("public", "libromorph"), os.path.join("public", "files"))
+GENERATED = ("pages", "files", os.path.join("public", "libromorph"), os.path.join("public", "files"),
+             ADDON_DIR)
 
+ROUTE_ALIAS = re.compile(r"""^routeAlias[ \t]*:[ \t]*(["']?)([^"'\s#]+)\1""", re.M)
 FENCE = re.compile(r"^([ \t]*)(`{3,}|~{3,})(.*)$")
 DIV_OPEN = re.compile(r"^([ \t]*):{3,}[ \t]*([^\s:].*?)[ \t]*:*[ \t]*$")
 DIV_CLOSE = re.compile(r"^[ \t]*:{3,}[ \t]*$")
@@ -464,6 +467,9 @@ class Deck:
                     continue
                 wanted.setdefault(npm_name(str(n), kind), "latest")
         package["dependencies"] = {**wanted, **package.get("dependencies", {})}
+        if self.source in self.config.narration_scripts:
+            slidev = package.get("slidev") or {}
+            package["slidev"] = {**slidev, "addons": [*(slidev.get("addons") or []), f"@/{ADDON_DIR}"]}
         return json.dumps(package, indent=2, ensure_ascii=False) + "\n"
 
     def build(self) -> str:
@@ -500,6 +506,10 @@ class Deck:
                 style += f.read()
         self._write("style.css", style)
         self._write("package.json", self._package_json())
+        script = self.config.narration_scripts.get(self.source)
+        if script:
+            aliases = [m.group(2) for text in self.texts.values() for m in ROUTE_ALIAS.finditer(text)]
+            add_narration(script, self.out_dir, self.book_dir, self.config.narration, aliases)
         return self.out_dir
 
 

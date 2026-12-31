@@ -2,6 +2,7 @@
 theme: default
 title: LibroMorph on Slides
 layout: cover
+routeAlias: welcome
 ---
 
 # LibroMorph on Slides
@@ -10,6 +11,8 @@ Slidev Markdown, with the book's {音楽|おんがく} and diagram blocks
 
 ![A sound wave](images/wave.svg)
 
+---
+routeAlias: features
 ---
 
 # Slidev features work as usual
@@ -35,6 +38,7 @@ Presenter notes stay in the presenter view.
 
 ---
 layout: two-cols
+routeAlias: scores
 layoutClass: gap-6
 ---
 
@@ -59,6 +63,8 @@ M:4/4
 ```
 
 ---
+routeAlias: chords
+---
 
 # Chords and rhythm
 
@@ -74,6 +80,8 @@ Clap:     X  .  . | X  .  . | X  . | X  . | X  .
 ```
 
 ---
+routeAlias: callouts
+---
 
 # Callouts and diagrams
 
@@ -86,6 +94,8 @@ flowchart LR
     source[Deck file] --> prepare[LibroMorph] --> slidev[Slidev]
 ```
 
+---
+routeAlias: quiz
 ---
 
 # Knowledge check

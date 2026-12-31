@@ -14,7 +14,7 @@ from libromorph.config import BookConfig
 from libromorph.builder import BookBuilder, BuildError
 from libromorph.indexer import BookIndexer, slugify
 from libromorph.cover import generate_cover_image
-from libromorph import abc_render, abc_audio, mermaid_render, fretboard_render, score_render
+from libromorph import abc_render, abc_audio, mermaid_render, fretboard_render, narration, score_render
 from libromorph.render_utils import RenderError, check_playwright, content_hash
 
 
@@ -1532,3 +1532,147 @@ def test_slides_config(tmp_path):
     book.write_text("title: T\n")
     with pytest.raises(BuildError, match="No slide decks"):
         BookBuilder(BookConfig.load(str(tmp_path)), str(tmp_path / "out")).build("slides")
+
+
+NARRATED_DECK = "---\nrouteAlias: intro\n---\n\n# One\n\n---\n\n# Two\n"
+
+
+def _build_narrated(tmp_path, script, settings="", deck=NARRATED_DECK, files=None, overrides=None):
+    """Builds a narrated deck whose voice is a command copying the text; returns the project folder."""
+    book = tmp_path / "book"
+    for name, text in {"talk.md": deck, "talk.narration.md": script, **(files or {})}.items():
+        path = book / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    (book / "book.yaml").write_text(
+        "title: T\nslides:\n  - file: talk.md\n    narration: talk.narration.md\n"
+        + (settings or "narration:\n  command: cp {input} {output}\n"))
+    config = BookConfig.load(str(book), overrides=overrides)
+    return BookBuilder(config, str(tmp_path / "out")).build("slides")["slides"][0]
+
+
+def _narration_data(project):
+    with open(os.path.join(project, "libromorph-narration", "narration.json"), encoding="utf-8") as f:
+        return json.load(f)
+
+
+def test_narration_script():
+    slides = narration.parse_script("""<!-- a
+note --> 
+## intro
+
+Hello *there*, `code` and snake_case.
+
+Second {吾輩|wagahai}.
+[click] One. [click 4][voice: bf_emma] Four.
+## 2
+Plain
+""", "s.md", ".", "af_heart")
+    intro = slides["intro"]
+    assert [(s.click, s.voice) for s in intro] == [(0, "af_heart"), (1, "af_heart"), (4, "bf_emma")]
+    assert intro[0].speech == "Hello there, code and snake_case.\n\nSecond wagahai."
+    assert intro[0].caption.endswith("Second 吾輩.")
+    assert intro[0].where == "s.md:5" and intro[1].where == "s.md:8"
+    assert [(s.voice, s.speech) for s in slides["2"]] == [("af_heart", "Plain")]
+
+
+@pytest.mark.parametrize("script, message", [
+    ("Hi\n## 1\n", r"s\.md:1: text before the first slide"),
+    ("## 1\n\n## 1\n", r"s\.md:3: slide '1' is narrated twice"),
+    ("## 1\n[click two] x\n", r"s\.md:2: write \[click\]"),
+    ("## 1\n[click 2] a\n[click 1] b\n", r"s\.md:3: .* comes after click 2"),
+    ("## 1\n[audio: no.mp3]\n", r"s\.md:2: recording 'no\.mp3' not found"),
+    ("## 1\n[voice]\n", r"s\.md:2: write \[voice: name\]"),
+])
+def test_narration_script_errors(script, message):
+    with pytest.raises(RenderError, match=message):
+        narration.parse_script(script, "s.md", ".", "af_heart")
+
+
+def test_narration_split_text():
+    text = "First sentence here. " * 30 + "x" * 700
+    chunks = narration.split_text(text, 300)
+    assert all(0 < len(c) <= 300 for c in chunks)
+    assert "".join(chunks).replace(" ", "") == text.replace(" ", "")
+    assert chunks[0].endswith("here.")
+    assert narration.split_text("Dr. Smith. Short.") == ["Dr. Smith. Short."]
+
+
+def test_narration_project(tmp_path):
+    project = _build_narrated(tmp_path, "## intro\nHello.\n[click][audio: rec/me.WAV]\n## 2\nHello.\n",
+                              files={"rec/me.WAV": "riff", "package.json": '{"slidev": {"addons": ["foo"]}}'})
+    data = _narration_data(project)
+    assert [s["click"] for s in data["intro"]] == [0, 1]
+    assert data["intro"][0]["src"] == data["2"][0]["src"]  # same text, one clip
+    assert data["intro"][1]["src"].endswith(".wav")
+    for segment in data["intro"]:
+        assert os.path.isfile(os.path.join(project, "public", segment["src"]))
+    assert os.path.isfile(os.path.join(project, "libromorph-narration", "global-top.vue"))
+    with open(os.path.join(project, "package.json")) as f:
+        assert json.load(f)["slidev"]["addons"] == ["foo", "@/libromorph-narration"]
+
+    # Unchanged text is not synthesized again, changed text is
+    broken = "narration:\n  command: cp {input} {output}\n"
+    cache = tmp_path / "book" / ".cache" / "narration"
+    clip, = cache.iterdir()
+    clip.write_text("cached")
+    project = _build_narrated(tmp_path, "## intro\nHello.\n## 2\nChanged.\n", broken)
+    with open(os.path.join(project, "public", _narration_data(project)["intro"][0]["src"])) as f:
+        assert f.read() == "cached"
+    assert len(list(cache.iterdir())) == 2
+
+    # Leaving narration out removes the addon of the earlier build
+    project = _build_narrated(tmp_path, "## intro\nHello.\n", overrides={"narrate": False})
+    assert not os.path.exists(os.path.join(project, "libromorph-narration"))
+    with open(os.path.join(project, "package.json")) as f:
+        assert json.load(f)["slidev"]["addons"] == ["foo"]
+
+
+def test_narration_without_engine(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    project = _build_narrated(tmp_path, "## 1\nHello there everyone.\n", "narration: {engine: kokoro}\n")
+    assert _narration_data(project)["1"] == [{"click": 0, "text": "Hello there everyone.", "src": None}]
+    assert "libromorph narration install" in capsys.readouterr().out
+
+
+def test_narration_errors(tmp_path):
+    with pytest.raises(BuildError, match="no slide has 'routeAlias: outro'.*intro"):
+        _build_narrated(tmp_path / "a", "## outro\nBye.\n")
+    with pytest.raises(BuildError, match="no voice 'jf_alpha'"):
+        _build_narrated(tmp_path / "b", "## 1\n[voice: jf_alpha] Hi.\n", "narration: {engine: kokoro}\n")
+    with pytest.raises(BuildError, match=r"talk\.narration\.md:2: narration\.command made no audio"):
+        _build_narrated(tmp_path / "c", "## 1\nHi.\n", "narration:\n  command: 'false {input} {output}'\n")
+
+
+def test_narration_config(tmp_path):
+    for name in ("talk.md", "talk.narration.md", "ch.md"):
+        (tmp_path / name).write_text("# X")
+    book = tmp_path / "book.yaml"
+    book.write_text("slides:\n  - file: talk.md\n    narration: talk.narration.md\n")
+    config = BookConfig.load(str(tmp_path))
+    assert [c.filename for c in config.chapters] == ["ch.md"]
+    assert config.narration_scripts == {config.slides[0]: str(tmp_path / "talk.narration.md")}
+    for text, message in (
+        ("slides: [{file: talk.md, narration: no.md}]", "'no.md' not found"),
+        ("slides: [{narration: talk.narration.md}]", "slides must be a list"),
+        ("narration: {engine: piper}", "narration.engine must be one of"),
+        ("narration: {speed: fast}", "narration.speed"),
+        ("narration: {command: say}", "with {input} and {output}"),
+        ("narration: {voices: x}", "unknown setting 'voices'"),
+    ):
+        book.write_text(text + "\n")
+        with pytest.raises(ValueError, match=re.escape(message)):
+            BookConfig.load(str(tmp_path))
+
+
+def test_narration_uninstall_keeps_other_files(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    home = tmp_path / "libromorph" / "narration"
+    (home / "models").mkdir(parents=True)
+    (home / "installed.json").write_text("{}")
+    (home / "mine.txt").write_text("x")
+    assert narration.uninstall() == str(home)
+    assert os.listdir(home) == ["mine.txt"]
+    (home / "mine.txt").unlink()
+    narration.uninstall()
+    assert not home.exists() and narration.uninstall() is None

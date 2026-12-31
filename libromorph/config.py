@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from typing import List, Optional, Dict, Any
 
 from .abc_audio import parse_formats
+from .narration import NarrationSettings
 
 
 @dataclass
@@ -127,6 +128,9 @@ class BookConfig:
 
     # Slidev decks (absolute paths), built with `-f slides`
     slides: List[str] = field(default_factory=list)
+    # Narration script of each narrated deck, by the deck's path
+    narration_scripts: Dict[str, str] = field(default_factory=dict)
+    narration: NarrationSettings = field(default_factory=NarrationSettings)
 
     @property
     def has_parts(self) -> bool:
@@ -276,7 +280,22 @@ class BookConfig:
 
         front_files = matter_files("front_matter")
         appendix_files = matter_files("appendices")
-        slides = [os.path.normpath(p) for p in matter_files("slides")]
+        # A deck is a file name, or a mapping with its file and narration script
+        slides: List[str] = []
+        narration_scripts: Dict[str, str] = {}
+        deck_entries = data.get("slides") or []
+        for entry in deck_entries if isinstance(deck_entries, list) else [deck_entries]:
+            deck = entry if isinstance(entry, dict) else {"file": entry}
+            if (not isinstance(deck.get("file"), (str, int, float)) or set(deck) - {"file", "narration"}
+                    or not isinstance(deck.get("narration", ""), str)):
+                raise ValueError("slides must be a list of file names, or of mappings with 'file' and 'narration'")
+            slides.append(os.path.normpath(resolve(str(deck["file"]))))
+            if deck.get("narration"):
+                script = os.path.normpath(resolve(deck["narration"]))
+                if not os.path.isfile(script):
+                    raise ValueError(f"Narration script '{deck['narration']}' not found")
+                narration_scripts[slides[-1]] = script
+        narration = NarrationSettings.load(data.get("narration"))
         deck_names = [os.path.splitext(os.path.basename(p))[0] for p in slides]
         for p, name in zip(slides, deck_names):
             if not os.path.isfile(p):
@@ -329,7 +348,8 @@ class BookConfig:
         else:
             all_md = sorted(glob.glob(os.path.join(book_dir, "*.md")))
             listed = {os.path.normpath(p) for p in front_files + appendix_files + slides}
-            # Exclude readme or generated index, front matter, appendices and slides
+            listed.update(narration_scripts.values())
+            # Exclude readme or generated index, front matter, appendices, slides and narration
             for p in all_md:
                 base = os.path.basename(p).lower()
                 if base in ["readme.md", "summary.md", "_index.md"] or os.path.normpath(p) in listed:
@@ -434,4 +454,6 @@ class BookConfig:
             parts=parts,
             pages=pages,
             slides=slides,
+            narration_scripts=narration_scripts if data.get("narrate", True) else {},
+            narration=narration,
         )

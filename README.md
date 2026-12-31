@@ -7,7 +7,7 @@
 ## Features
 
 - 📖 **Dual-Target Compilation**: Converts a single source folder of Markdown chapters into both standalone **EPUB 3** files and interactive static **HTML book websites**.
-- 🖥 **Slidev Slides**: Turns deck files written in [Slidev](https://sli.dev) Markdown into ready-to-run Slidev projects, with LibroMorph's scores, diagrams, callouts and furigana drawn into the slides.
+- 🖥 **Slidev Slides**: Turns deck files written in [Slidev](https://sli.dev) Markdown into ready-to-run Slidev projects, with LibroMorph's scores, diagrams, callouts and furigana drawn into the slides, and optional voice narration.
 - 🎨 **Five Genre-Specific Themes**:
   - `classic-novel`: Elegant literary serif, first-line indents, chapter header flourishes, dropcaps, fleurons (`❦`).
   - `technical`: Clean sans-serif, syntax-highlighted code blocks, admonitions (`note`, `tip`, `warning`, `theorem`), structured formula display.
@@ -68,6 +68,9 @@ libromorph build demo-book -f html -o ./public
 
 # Prepare the Slidev slide decks listed in book.yaml (not part of the default build)
 libromorph build demo-book -f slides
+
+# Optional: install the voice for narrated decks (about 330 MB)
+libromorph narration install
 ```
 
 ### 2. Preview the HTML Website
@@ -217,6 +220,53 @@ Everything Slidev understands is passed on unchanged: layouts, clicks, notes, co
 Images with relative paths (`![](images/a.png)`, `src="images/a.png"`, or `image: images/a.png` in a slide's frontmatter) are found from the file that names them and copied into the project. Other Markdown files can be imported with Slidev's `src:`, and may use the same syntax.
 
 Slidev's own files next to a deck (`public/`, `components/`, `layouts/`, `styles/`, `setup/`, `snippets/`, `style.css`, `global-top.vue`, `vite.config.ts`, …) are copied into the project and shared by all decks in that folder. The generated `package.json` lists the packages of the deck's theme, addons and features; a `package.json` next to the deck is merged in and wins. LibroMorph's book themes don't apply to slides: choose a [Slidev theme](https://sli.dev/resources/theme-gallery) with `theme:` in the deck.
+
+### Voice Narration
+
+A deck can narrate itself from a separate script, advancing its slides as it speaks:
+
+```yaml
+slides:
+  - slides/01-intro.md                  # not narrated
+  - file: slides/02-harmony.md
+    narration: slides/02-harmony.narration.md
+
+narration:            # optional; these are the defaults
+  voice: af_heart
+  speed: 1.0          # 0.5 to 2
+```
+
+The script has one heading per slide: the slide's `routeAlias` (recommended, since numbers shift when slides are added) or its number.
+
+```markdown
+## intro
+Welcome. This is said when the slide appears.
+[click] This is said after the slide's first click.
+[click 3] And this at its third.
+
+## 2
+[voice: bf_emma] Another voice, until the next heading.
+[audio: recordings/outro.mp3]
+```
+
+`{吾輩|wagahai}` is spoken as "wagahai" and shown as 吾輩 in the captions. The deck gets a **Narrate** button and captions; nothing plays until the button is clicked, as browsers require. Moving to another slide or click continues the narration from there. The player is hidden in presenter view and in exports.
+
+The voice is [Kokoro](https://www.npmjs.com/package/kokoro-js), which runs on your computer. It is a separate, optional download of about 330 MB (packages 150 MB, voice model 90 MB, and ffmpeg 80 MB unless you already have it), needing Node.js and npm:
+
+```bash
+libromorph narration install     # into ~/.cache/libromorph/narration
+libromorph narration remove
+```
+
+Without it, decks still build, with captions but no voice. `--no-narration` leaves narration out altogether. Finished decks contain only the MP3 clips, so viewers need none of this. Clips are kept in the book's `.cache/narration` folder and made again only when their text, voice or speed changes.
+
+Kokoro speaks **English only** here, in [28 American and British voices](https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md) (names starting with `a` or `b`). For other languages, use `[audio: …]` recordings or your own text-to-speech command, which reads a text file and writes an MP3:
+
+```yaml
+narration:
+  command: my-tts --voice {voice} --speed {speed} --text-file {input} --out {output}
+  voice: any-name-your-tool-knows
+```
 
 > [!NOTE]
 > The project folders are build output. Edit the deck file, not `slides.md` in `dist/`, and build again: `npx slidev` picks up the change, and `node_modules` is kept.

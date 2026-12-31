@@ -6,10 +6,11 @@ Both libraries are bundled and run in headless Chrome/Chromium via Playwright,
 with the same script (js/scores.js) as the web reader.
 """
 
+import base64
 import gzip
 import json
 import os
-from typing import List, Optional
+from typing import Any, List, Optional, Tuple
 
 from .render_utils import RenderError, check_playwright, extract_blocks_in_order, render_in_browser, write_svgs
 
@@ -84,7 +85,29 @@ def resolve_abctab_renderer(choice: str) -> Optional[str]:
     return _resolve("abctab", choice)
 
 
+def audio_key(engine: str, text: str) -> str:
+    """What the audio of a block goes by, here and in the Lua filter. It leaves out the
+    drawing options, so that the same music in several views shares its files."""
+    return f"%%libromorph {engine}\n{text}"
+
+
+_MIDI_JS = "([engine, sources]) => window.LibroMorphScores.renderMidi(engine, sources)"
 _RENDER_JS = "([engine, sources, outlines]) => window.LibroMorphScores.renderImages(engine, sources, outlines)"
+
+
+def _run(engine: str, js: str, arg: Any):
+    scripts = [os.path.join(JS_DIR, "vendor", name) for name in ENGINES[engine]["vendor"]]
+    scripts.append(os.path.join(JS_DIR, "scores.js"))
+    try:
+        return render_in_browser(scripts, js, arg)
+    except RenderError as e:
+        raise RenderError(f"{ENGINES[engine]['renderer']} failed: {e}")
+
+
+def render_score_midi(engine: str, texts: List[str]) -> List[List[Tuple[str, bytes]]]:
+    """(title, MIDI file) of each tune in each block."""
+    return [[(tune["title"], base64.b64decode(tune["midi"])) for tune in tunes]
+            for tunes in _run(engine, _MIDI_JS, [engine, texts])]
 
 
 def _render(engine: str, texts: List[str], out_dir: str) -> int:
@@ -97,12 +120,7 @@ def _render(engine: str, texts: List[str], out_dir: str) -> int:
     if engine == "abctab":
         with gzip.open(OUTLINES_PATH, "rt", encoding="utf-8") as f:
             outlines = json.load(f)
-    scripts = [os.path.join(JS_DIR, "vendor", name) for name in ENGINES[engine]["vendor"]]
-    scripts.append(os.path.join(JS_DIR, "scores.js"))
-    try:
-        results = render_in_browser(scripts, _RENDER_JS, [engine, unique, outlines])
-    except RenderError as e:
-        raise RenderError(f"{renderer} failed: {e}")
+    results = _run(engine, _RENDER_JS, [engine, unique, outlines])
     for result in results:
         for problem in result["problems"]:
             print(f"[LibroMorph] Warning: {engine} score '{result['title']}', {problem}")

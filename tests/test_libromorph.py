@@ -790,6 +790,46 @@ def test_score_rendering(tmp_path, capsys):
         score_render.render_jianpu_blocks("musojianpu", ["%%libromorph view=x\n| 1 |"], str(tmp_path))
 
 
+@pytest.mark.skipif(check_playwright() is not None, reason="needs Playwright and Chrome/Chromium")
+def test_score_audio_in_epub(tmp_path, monkeypatch):
+    # A book without abc blocks needs no ABC to MIDI tool
+    monkeypatch.setattr(abc_audio, "check_midi_renderer", lambda name: "missing")
+    book = tmp_path / "book"
+    book.mkdir()
+    (book / "01-a.md").write_text(
+        "# A\n\n```jianpu\nT:Tune\nM:4/4\n| 1 2 3 4 |\n```\n\n"
+        "```{.jianpu fingering=arabic}\nT:Tune\nM:4/4\n| 1 2 3 4 |\n```\n\n"
+        "```abctab\nX:1\nT:One\nL:1/4\nK:frenchtab\na b |]\n\nX:2\nT:Two\nL:1/4\nK:frenchtab\nb a |]\n```\n",
+        encoding="utf-8")
+    (book / "book.yaml").write_text(
+        "title: T\nabc_audio:\n  formats: [midi, mp3]\n  numbering: true\n"
+        f"  command: \"{shutil.which('cp')} {{input}} {{output}}\"\n", encoding="utf-8")
+    out = tmp_path / "out"
+    epub = BookBuilder(config=BookConfig.load(str(book)), output_dir=str(out)).build("epub")["epub"]
+
+    names = ["01-01-tune", "01-02-one-1", "01-02-one-2"]
+    assert sorted(p.name for p in (out / "audio" / "midi").iterdir()) == [n + ".mid" for n in names]
+    assert sorted(p.name for p in (out / "audio" / "mp3").iterdir()) == [n + ".mp3" for n in names]
+    for name in names:
+        midi = (out / "audio" / "midi" / f"{name}.mid").read_bytes()
+        assert midi[:4] == b"MThd" and b"MTrk" in midi
+    with zipfile.ZipFile(epub) as archive:
+        content = "".join(archive.read(n).decode("utf-8") for n in archive.namelist() if "/text/ch" in n)
+    # Both views link the same files; the tunes of a block have a row each
+    assert content.count('href="audio/midi/01-01-tune.mid"') == 2
+    assert content.count('href="audio/mp3/01-02-one-2.mp3"') == 1
+    assert "Two:" in content
+
+
+def test_score_audio_without_browser(monkeypatch, capsys):
+    monkeypatch.setattr(abc_audio, "check_playwright", lambda: "missing")
+    monkeypatch.setattr(abc_audio, "check_midi_renderer", lambda name: None)
+    assert abc_audio.resolve_plan(["midi"], abc=False, scores=True) is None
+    assert "jianpu and tablature will have no MIDI" in capsys.readouterr().out
+    plan = abc_audio.resolve_plan(["midi"], scores=True)
+    assert plan.midi_renderer == "abc2midi" and not plan.scores
+
+
 def test_score_libraries_only_in_books_that_use_them(tmp_path):
     book = tmp_path / "book"
     book.mkdir()

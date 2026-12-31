@@ -254,14 +254,19 @@ class BookBuilder:
                     if renderer:
                         svg_jobs.append((name, render, renderer, texts, env_var))
                 # Scores, and rhythm grids that ask for audio (tempo=), in page order
-                chapter_blocks, grid_abc = [], {}
+                chapter_blocks, grid_abc, scores = [], {}, {}
                 for ch, md in processed_chapters:
                     texts = []
-                    for cls, text, attrs in extract_blocks_in_order(md, ["abc", "rhythm-grid"]):
+                    for cls, text, attrs in extract_blocks_in_order(md, ["abc", "rhythm-grid", *score_render.ENGINES]):
                         if cls == "abc":
                             texts.append(text)
                             continue
                         if not self.config.abc_audio_formats:
+                            continue
+                        if cls in score_render.ENGINES:
+                            key = score_render.audio_key(cls, text)
+                            scores[key] = (cls, text)
+                            texts.append(key)
                             continue
                         abc, problem = abc_audio.rhythm_grid_to_abc(text, attrs)
                         if problem:
@@ -270,7 +275,8 @@ class BookBuilder:
                             grid_abc[text] = abc
                             texts.append(text)
                     chapter_blocks.append((ch, texts))
-                abc_texts = [t for _, texts in chapter_blocks for t in texts if t not in grid_abc]
+                abc_texts = [t for _, texts in chapter_blocks for t in texts
+                             if t not in grid_abc and t not in scores]
                 audio_plan = abc_audio.resolve_plan(
                     self.config.abc_audio_formats,
                     midi_renderer=self.config.abc_midi_renderer,
@@ -278,13 +284,15 @@ class BookBuilder:
                     command=self.config.abc_synth_command,
                     soundfont=self.config.abc_soundfont,
                     base_url=self.config.abc_audio_base_url,
-                ) if abc_texts or grid_abc else None
+                    abc=bool(abc_texts or grid_abc),
+                    scores=bool(scores),
+                ) if abc_texts or grid_abc or scores else None
             except RenderError as e:
                 raise BuildError(str(e))
             prefixes = self._audio_prefixes(chapter_blocks) if audio_plan and self.config.abc_audio_numbering else None
             if prefixes:
                 prefixes.update({abc: prefixes[grid] for grid, abc in grid_abc.items() if grid in prefixes})
-            audio_job = (audio_plan, abc_texts + list(grid_abc.values()), prefixes, grid_abc) if audio_plan else None
+            audio_job = (audio_plan, abc_texts + list(grid_abc.values()), prefixes, grid_abc, scores) if audio_plan else None
             epub_path = self._build_epub(processed_chapters, cover_image, svg_jobs, audio_job)
             results["epub"] = epub_path
 
@@ -362,12 +370,13 @@ class BookBuilder:
 
             # Render scores to MIDI/audio files next to the EPUB, linked below each score
             if audio_job:
-                plan, abc_texts, prefixes, grid_abc = audio_job
+                plan, abc_texts, prefixes, grid_abc, scores = audio_job
                 try:
                     audio = abc_audio.render_abc_audio(plan, abc_texts, os.path.dirname(epub_out),
                                                        subdir=self.config.abc_audio_folder,
                                                        prefixes=prefixes,
-                                                       swing=self.config.abc_swing)
+                                                       swing=self.config.abc_swing,
+                                                       scores=scores)
                 except RenderError as e:
                     raise BuildError(str(e))
                 # Grid audio is looked up by the grid's own text, not the generated ABC

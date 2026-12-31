@@ -300,7 +300,7 @@ Dependencies are checked before rendering; an explicitly chosen renderer that is
 
 In the HTML website every score gets a player bar below it (play/pause, restart, loop, progress and tempo), using abcjs's built-in synthesizer; notes are highlighted as they play. Set `abc_player: false` or pass `--no-abc-player` to leave it out.
 
-For EPUB, scores can be rendered to MIDI and then to MP3 or AAC with an external tool. The files are written to subfolders next to the EPUB and linked below each score:
+For EPUB, scores (`abc`, `jianpu` and `abctab`) can be rendered to MIDI and then to MP3 or AAC with an external tool. The files are written to subfolders next to the EPUB and linked below each score:
 
 ```text
 dist/
@@ -518,7 +518,7 @@ A block may hold several tunes. Add `line-breaks=source` (` ```{.abctab line-bre
 
 The web reader draws both kinds in the browser, with play and restart buttons (unless `abc_player` is off) and a "View Source" toggle. Clicking a note moves playback there. The libraries are bundled, so this works offline; they are copied only into books that use them.
 
-For EPUB, scores become SVG images at build time. This needs `pip install 'libromorph[music]'` plus Chrome/Chromium, but no network. Without them, `auto` shows the source as text with a warning; set `jianpu_renderer: musojianpu` or `abctab_renderer: abctabjs` (or pass `--jianpu-renderer` / `--abctab-renderer`) to make that a build error. Problems that the libraries find in a score are printed as warnings during the EPUB build. `abc_audio` files are made for `abc` blocks only.
+For EPUB, scores become SVG images at build time. This needs `pip install 'libromorph[music]'` plus Chrome/Chromium, but no network. Without them, `auto` shows the source as text with a warning; set `jianpu_renderer: musojianpu` or `abctab_renderer: abctabjs` (or pass `--jianpu-renderer` / `--abctab-renderer`) to make that a build error. Problems that the libraries find in a score are printed as warnings during the EPUB build. With [`abc_audio`](#listening-to-scores) set, the EPUB links MIDI, MP3 or AAC files below these scores too. Their MIDI comes from the libraries themselves, so `midi_renderer` and `abc_swing` don't apply, and a score shown in several views shares one set of files.
 
 ---
 

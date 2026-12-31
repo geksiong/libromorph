@@ -4,9 +4,10 @@ libromorph.abc_audio: Build-time rendering of ABC scores to MIDI and audio for E
 Each ```abc block is converted to one MIDI file per tune, and optionally
 synthesized to MP3 and/or AAC with an external tool. The files are written to
 `<epub folder>/audio/<format>/` and the Lua filter adds download links below
-the score in the EPUB.
+the score in the EPUB. `jianpu` and `abctab` blocks get files too, with MIDI made
+by their own libraries (see score_render).
 
-MIDI renderers (`abc_audio.midi_renderer` in book.yaml):
+MIDI renderers for ABC (`abc_audio.midi_renderer` in book.yaml):
   - abc2midi : the abc2midi command-line tool from the abcMIDI package
   - abcjs    : abcjs in headless Chrome/Chromium via Playwright
   - auto     : first available of the above
@@ -34,6 +35,7 @@ from typing import Dict, List, Optional, Tuple
 from .render_utils import RenderError, check_playwright, content_hash, render_in_browser
 from .abc_render import ABCJS_CDN_URL
 from .indexer import slugify
+from .score_render import render_score_midi
 
 
 # Output format -> (link label, file extension). AAC is written in an MP4
@@ -81,11 +83,12 @@ class AbcAudioError(RenderError):
 class AudioPlan:
     """What to render, resolved from the config after checking dependencies."""
     formats: List[str]
-    midi_renderer: str
+    midi_renderer: Optional[str]
     synth: Optional[str] = None
     command: Optional[str] = None
     soundfont: Optional[str] = None
     base_url: str = ""
+    scores: bool = False  # jianpu and abctab blocks too
 
 
 @dataclass
@@ -200,11 +203,13 @@ def _resolve(kind: str, choice: str, candidates: List[str], check) -> Optional[s
 
 def resolve_plan(formats: List[str], midi_renderer: str = "auto", synth: str = "auto",
                  command: Optional[str] = None, soundfont: Optional[str] = None,
-                 base_url: str = "") -> Optional[AudioPlan]:
+                 base_url: str = "", abc: bool = True, scores: bool = False) -> Optional[AudioPlan]:
     """
     Checks dependencies up front and returns what will be rendered, or None if nothing will.
     Explicitly chosen tools that are unavailable are errors; 'auto' degrades with a warning
     (no synth: MIDI only; no MIDI renderer: no audio at all).
+    `abc` and `scores` say whether the book has ABC, and jianpu or abctab, to render;
+    in the plan, a `midi_renderer` of None or `scores` False leaves those out.
     """
     if not formats:
         return None
@@ -218,9 +223,15 @@ def resolve_plan(formats: List[str], midi_renderer: str = "auto", synth: str = "
     if command and synth == "auto":
         synth = "command"
 
-    renderer = _resolve("MIDI renderer", midi_renderer, MIDI_RENDERERS, check_midi_renderer)
-    if renderer is None:
+    renderer = _resolve("MIDI renderer", midi_renderer, MIDI_RENDERERS, check_midi_renderer) if abc else None
+    if abc and renderer is None:
         print("[LibroMorph] Warning: EPUB scores will have no MIDI/audio links.")
+    if scores:
+        reason = check_playwright()
+        if reason:
+            print(f"[LibroMorph] Warning: jianpu and tablature will have no MIDI/audio links in EPUB: {reason}")
+            scores = False
+    if renderer is None and not scores:
         return None
 
     audio_formats = [f for f in formats if f != "midi"]
@@ -235,7 +246,7 @@ def resolve_plan(formats: List[str], midi_renderer: str = "auto", synth: str = "
                 return None
     return AudioPlan(formats=formats, midi_renderer=renderer, synth=chosen_synth,
                      command=command, soundfont=find_soundfont(soundfont) if chosen_synth == "fluidsynth" else soundfont,
-                     base_url=base_url or "")
+                     base_url=base_url or "", scores=scores)
 
 
 # ---------------------------------------------------------------------------
@@ -683,26 +694,42 @@ def _clear_old_outputs(audio_dir: str, formats: List[str]):
 def render_abc_audio(plan: AudioPlan, texts: List[str], epub_dir: str,
                      subdir: str = "audio",
                      prefixes: Optional[Dict[str, str]] = None,
-                     swing: int = 0) -> Dict[str, List[TuneAudio]]:
+                     swing: int = 0,
+                     scores: Optional[Dict[str, Tuple[str, str]]] = None) -> Dict[str, List[TuneAudio]]:
     """
     Renders unique ABC texts to `<epub_dir>/<subdir>/<format>/<name><ext>`.
     `prefixes` maps an ABC text to a file-name prefix such as "05-02" (chapter
     and track), giving names like `05-02-first-tangos-melody.mp3`.
+    `scores` holds jianpu and abctab blocks as {audio_key: (engine, text)}; their
+    keys take the place of the text. Swing is not applied to them.
     Returns {sha1(text): [TuneAudio per tune]} with paths relative to `epub_dir`.
     """
-    unique = list(dict.fromkeys(texts))
-    if not unique:
+    unique = list(dict.fromkeys(texts)) if plan.midi_renderer else []
+    scores = scores if scores and plan.scores else {}
+    if not unique and not scores:
         return {}
     audio_dir = os.path.join(epub_dir, subdir)
     _clear_old_outputs(audio_dir, plan.formats)
 
-    print(f"[LibroMorph] Rendering {len(unique)} ABC score(s) to MIDI with {plan.midi_renderer}...")
-    try:
-        midis = _MIDI_FUNCS[plan.midi_renderer]([expand_play_order(t) for t in unique])
-    except AbcAudioError:
-        raise
-    except RenderError as e:
-        raise AbcAudioError(str(e))
+    # (text or key, title of each tune, MIDI of each tune, swing)
+    jobs: List[Tuple[str, List[str], List[bytes], int]] = []
+    if unique:
+        print(f"[LibroMorph] Rendering {len(unique)} ABC score(s) to MIDI with {plan.midi_renderer}...")
+        try:
+            midis = _MIDI_FUNCS[plan.midi_renderer]([expand_play_order(t) for t in unique])
+        except AbcAudioError:
+            raise
+        except RenderError as e:
+            raise AbcAudioError(str(e))
+        for text, tunes in zip(unique, midis):
+            if not tunes:
+                raise AbcAudioError(f"{plan.midi_renderer} produced no MIDI for block:\n{text[:200]}")
+            jobs.append((text, tune_titles(text), tunes, score_swing(text, swing)))
+    for engine in dict.fromkeys(engine for engine, _ in scores.values()):
+        keys = [key for key, (e, _) in scores.items() if e == engine]
+        print(f"[LibroMorph] Rendering {len(keys)} {engine} score(s) to MIDI...")
+        for key, tunes in zip(keys, render_score_midi(engine, [scores[key][1] for key in keys])):
+            jobs.append((key, [title for title, _ in tunes], [midi for _, midi in tunes], 0))
 
     audio_formats = [f for f in plan.formats if f != "midi"]
     if audio_formats:
@@ -711,10 +738,7 @@ def render_abc_audio(plan: AudioPlan, texts: List[str], epub_dir: str,
     used_names = set()
     result: Dict[str, List[TuneAudio]] = {}
     with tempfile.TemporaryDirectory() as workdir:
-        for text, tunes in zip(unique, midis):
-            if not tunes:
-                raise AbcAudioError(f"{plan.midi_renderer} produced no MIDI for block:\n{text[:200]}")
-            titles = tune_titles(text)
+        for text, titles, tunes, amount in jobs:
             # en and em dashes separate words in titles such as "ii–V–I"
             base = slugify(re.sub(r"[–—]", " ", titles[0])) or "score"
             if prefixes and text in prefixes:
@@ -725,7 +749,6 @@ def render_abc_audio(plan: AudioPlan, texts: List[str], epub_dir: str,
             used_names.add(name)
 
             entries = []
-            amount = score_swing(text, swing)
             for i, midi in enumerate(tunes):
                 if amount > 50:
                     midi = swing_midi(midi, amount)

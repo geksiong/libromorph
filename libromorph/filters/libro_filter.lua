@@ -1196,13 +1196,16 @@ local function score_block(block, engine)
     -- The builder keys drawings by text and options, see score_render.py
     local key = options ~= "" and ("%%libromorph " .. options .. "\n" .. block.text) or block.text
     local images = rendered_svg_images(score_svg_dirs[engine], key, alt, "lm-score-svg")
+    -- Audio is the same for every view, see audio_key() in score_render.py
+    local links = abc_audio_links("%%libromorph " .. engine .. "\n" .. block.text)
     if #images > 0 then
+      if links ~= "" then table.insert(images, pandoc.RawBlock('html', links)) end
       return pandoc.Div(images, pandoc.Attr(block_id, { "lm-score", "lm-score-epub" }))
     end
     return pandoc.RawBlock('html', string.format(
-      '<div class="lm-score lm-score-epub" id="%s"%s>\n<pre class="abc-source"><code>%s</code></pre>\n</div>',
+      '<div class="lm-score lm-score-epub" id="%s"%s>\n<pre class="abc-source"><code>%s</code></pre>\n%s</div>',
       html_escape(block_id), title ~= "" and string.format(' data-title="%s"', html_escape(title)) or "",
-      html_escape(block.text)))
+      html_escape(block.text), links ~= "" and (links .. "\n") or ""))
   end
 
   -- HTML website: drawn by js/scores.js, with the source stored as for ABC

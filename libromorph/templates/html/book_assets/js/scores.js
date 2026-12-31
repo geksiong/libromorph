@@ -179,6 +179,29 @@
     return image;
   }
 
+  function titleOf(source) {
+    return ((/^T:[ \t]*(.*)$/m.exec(source) || [])[1] || '').trim();
+  }
+
+  /** The title and MIDI file (base64) of each tune in each block, for the EPUB builder. */
+  function renderMidi(engine, sources) {
+    const encode = function (bytes) {
+      return btoa(Array.from(bytes, function (b) { return String.fromCharCode(b); }).join(''));
+    };
+    return sources.map(function (source) {
+      try {
+        if (engine === 'jianpu') {
+          return [{ title: titleOf(source), midi: encode(window.MusoJianpu.midiFile(parseJianpu(source))) }];
+        }
+        return parseTunes(source).tunes.map(function (score) {
+          return { title: score.title || '', midi: encode(window.AbcTab.writeMidi(score, window.AbcTab.buildTimeline(score))) };
+        });
+      } catch (error) {
+        throw new Error('score "' + (titleOf(source) || 'untitled') + '": ' + error.message);
+      }
+    });
+  }
+
   /**
    * Draws blocks as standalone SVG images, for the EPUB builder. A block with
    * options has them in a first line "%%libromorph view=jianzi".
@@ -189,7 +212,7 @@
     for (const block of sources) {
       const head = /^%%libromorph (.*)\n/.exec(block);
       const source = head ? block.slice(head[0].length) : block;
-      const title = ((/^T:[ \t]*(.*)$/m.exec(source) || [])[1] || 'untitled').trim();
+      const title = titleOf(source) || 'untitled';
       try {
         const options = parseOptions(engine, head && head[1]);
         if (engine === 'jianpu') {
@@ -211,7 +234,7 @@
     return results;
   }
 
-  window.LibroMorphScores = { renderImages: renderImages };
+  window.LibroMorphScores = { renderImages: renderImages, renderMidi: renderMidi };
 
   // --- Web reader -----------------------------------------------------------
 

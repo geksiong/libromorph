@@ -24,6 +24,9 @@ music = [
 diagrams = [
     "playwright>=1.40",
 ]
+video = [
+    "playwright>=1.40",
+]
 
 [tool.setuptools.packages.find]
 where = ["."]

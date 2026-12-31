@@ -17,6 +17,7 @@ const visible = computed(() => !isPrintMode.value && !isPresenter.value)
 
 const audio = new Audio()
 let timer
+let revealed = 0 // answers opened on this slide by the script
 let run = 0 // identifies the current playback, so that a replaced one stops
 
 function aliasOf(route) {
@@ -46,11 +47,24 @@ function listen(src) {
   })
 }
 
+// Opens the slide's first `revealed` quiz answers, hints and solutions, and closes the rest
+function showRevealed() {
+  document.querySelectorAll('.slidev-page-active details').forEach((d, i) => { d.open = i < revealed })
+}
+
 async function speak(segments, id) {
-  for (const { text, src } of segments) {
+  for (const [i, { text, src, pause, reveal }] of segments.entries()) {
     caption.value = text
+    if (reveal) {
+      revealed++
+      showRevealed()
+      if (segments[i + 1] && !segments[i + 1].reveal)
+        continue
+    }
     try {
-      if (src)
+      if (reveal || pause)
+        await wait(pause ?? SILENT_CLICK)
+      else if (src)
         await listen(src)
       else
         await wait(Math.max(1.5, text.length / CAPTION_RATE))
@@ -76,6 +90,10 @@ async function playHere() {
   const segments = segmentsOf(no)
   const here = segments.filter(s => s.click === click)
   caption.value = ''
+  if (segments.some(s => s.reveal)) {
+    revealed = segments.filter(s => s.reveal && s.click < click).length
+    showRevealed()
+  }
   if (here.length)
     await speak(here, id)
   else

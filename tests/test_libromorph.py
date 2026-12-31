@@ -8,13 +8,14 @@ import re
 import shutil
 import tempfile
 import subprocess
+import wave
 import zipfile
 import pytest
 from libromorph.config import BookConfig
 from libromorph.builder import BookBuilder, BuildError
 from libromorph.indexer import BookIndexer, slugify
 from libromorph.cover import generate_cover_image
-from libromorph import abc_render, abc_audio, mermaid_render, fretboard_render, narration, score_render
+from libromorph import abc_render, abc_audio, mermaid_render, fretboard_render, narration, score_render, video
 from libromorph.render_utils import RenderError, check_playwright, content_hash
 
 
@@ -1583,6 +1584,9 @@ Plain
     ("## 1\n[click 2] a\n[click 1] b\n", r"s\.md:3: .* comes after click 2"),
     ("## 1\n[audio: no.mp3]\n", r"s\.md:2: recording 'no\.mp3' not found"),
     ("## 1\n[voice]\n", r"s\.md:2: write \[voice: name\]"),
+    ("## 1\n[pause]\n", r"s\.md:2: write \[pause: 5\]"),
+    ("## 1\n[pause: 0]\n", r"s\.md:2: write \[pause: 5\]"),
+    ("## 1\n\n[reveal: 2]\n", r"s\.md:3: write \[reveal\]"),
 ])
 def test_narration_script_errors(script, message):
     with pytest.raises(RenderError, match=message):
@@ -1626,6 +1630,15 @@ def test_narration_project(tmp_path):
     assert not os.path.exists(os.path.join(project, "libromorph-narration"))
     with open(os.path.join(project, "package.json")) as f:
         assert json.load(f)["slidev"]["addons"] == ["foo"]
+
+
+def test_narration_pause_and_reveal(tmp_path):
+    project = _build_narrated(tmp_path, "## 2\nQuestion? [pause: 2.5]\n[reveal]\nAnswer. [click][pause 3]\n")
+    data = _narration_data(project)["2"]
+    assert [(s["click"], s["text"], s.get("pause"), s.get("reveal")) for s in data] == [
+        (0, "Question?", None, None), (0, "", 2.5, None), (0, "", None, True), (0, "Answer.", None, None),
+        (1, "", 3.0, None)]
+    assert len(os.listdir(tmp_path / "book" / ".cache" / "narration")) == 2
 
 
 def test_narration_without_engine(tmp_path, monkeypatch, capsys):
@@ -1676,3 +1689,137 @@ def test_narration_uninstall_keeps_other_files(tmp_path, monkeypatch):
     (home / "mine.txt").unlink()
     narration.uninstall()
     assert not home.exists() and narration.uninstall() is None
+
+
+def test_video_config(tmp_path):
+    (tmp_path / "ch.md").write_text("# X")
+    book = tmp_path / "book.yaml"
+
+    def load(text, **options):
+        book.write_text(text + "\n")
+        return BookConfig.load(str(tmp_path), overrides={"video_options": options}).video
+
+    assert load("title: T") == video.VideoSettings("mkv", "ass", True, 1080)
+    assert load("video: {format: mp4}") == video.VideoSettings("mp4", "ass", False, 1080)
+    assert load("video: {subtitles: false}").subtitles == "none"
+    assert load("video: {motion: true}").motion and load("title: T", motion=True).motion
+    # The command line wins
+    assert load("video: {format: mp4, height: 720}", format="mkv", subtitles="srt") == video.VideoSettings(
+        "mkv", "srt", True, 720)
+    assert load("video: {format: mp4, subtitles: srt}", embed_subtitles=True).embed_subtitles
+    for text, message in (
+        ("video: {format: avi}", "video.format must be one of"),
+        ("video: {subtitles: vtt}", "video.subtitles must be one of"),
+        ("video: {height: 721}", "video.height"),
+        ("video: {motion: fast}", "video.motion"),
+        ("video: {embed_subtitles: maybe}", "video.embed_subtitles"),
+        ("video: {format: mp4, embed_subtitles: true}", "MP4 files cannot contain ASS"),
+        ("video: {fps: 30}", "unknown setting 'fps'"),
+        ("video: mp4", "video must be a mapping"),
+    ):
+        with pytest.raises(ValueError, match=re.escape(message)):
+            load(text)
+
+
+def test_video_plan():
+    def say(click, text, src=None):
+        return {"click": click, "text": text, "src": src}
+
+    shots = [video.Shot(1, "intro", 0, "a"), video.Shot(1, "intro", 1, "b"), video.Shot(2, None, 0, "c"),
+             video.Shot(3, None, 0, "d")]
+    steps = video.plan(shots, {"intro": [say(0, "Hi", "x.mp3"), say(3, "Late", "y.mp3")], "3": [say(0, "z" * 28)]})
+    assert [(s.image, [(p.text[:4], p.src, p.seconds) for p in s.parts]) for s in steps] == [
+        ("a", [("", None, 0.5), ("Hi", "x.mp3", 0)]),
+        ("b", [("", None, 1), ("Late", "y.mp3", 0)]),  # a click the slide does not have
+        ("c", [("", None, 3)]),
+        ("d", [("", None, 0.5), ("zzzz", None, 2), ("", None, 1)]),
+    ]
+
+    # Pauses, and answers revealed one after the other
+    pause, reveal = {**say(0, ""), "pause": 5}, {**say(0, ""), "reveal": True}
+    shot = video.Shot(1, None, 0, "a", ["b", "c"])
+    steps = video.plan([shot, video.Shot(1, None, 1, "d")], {"1": [say(0, "Q", "q"), pause, reveal, reveal, say(1, "A", "a")]})
+    assert [(s.image, s.click, s.revealed, [(p.text, p.seconds) for p in s.parts]) for s in steps] == [
+        ("a", 0, 0, [("", 0.5), ("Q", 0), ("", 5)]), ("b", 0, 1, [("", 1)]), ("c", 0, 2, [("", 1)]),
+        ("d", 1, 2, [("A", 0), ("", 1)])]
+
+
+def test_video_frames():
+    line = video.Timeline(1000, [(0, "a"), (60, "b")], [(10, 35, "x")])
+    frames, keys = video.frame_times(line)
+    assert frames[:7] == [(0, "a"), (10, "a"), (35, "a"), (60, "b"), (85, "b"), (110, "b"), (135, "b")]
+    assert frames[-1] == (999, "b")
+    ticks = [t for t, _ in frames]
+    assert ticks == sorted(set(ticks)) and max(b - a for a, b in zip(ticks, ticks[1:])) <= 25
+    assert keys == [0, 60, 810]
+    # Motion is one scene
+    line = video.Timeline(500, [(0, "a"), *((t, str(t)) for t in range(100, 120))])
+    frames, keys = video.frame_times(line)
+    assert keys == [0, 100] and [t for t, _ in frames if 100 <= t < 120] == list(range(100, 120))
+
+
+def test_video_subtitles():
+    text = ("A first sentence. Short. This one goes on for quite some time, with a comma or two, "
+            "so that it cannot possibly fit on the two lines of a subtitle. " + "x" * 100)
+    pieces = video.split_caption(text)
+    assert pieces[0] == "A first sentence. Short."
+    assert all(video._width(p) <= 84 for p in pieces)
+    assert "".join(pieces).replace(" ", "") == text.replace(" ", "")
+    japanese = "吾輩は猫である。名前はまだ無い。どこで生れたかとんと見当がつかぬ。何でも薄暗いじめじめした所でニャーニャー泣いていた事だけは記憶している。"
+    pieces = video.split_caption(japanese)
+    assert "".join(pieces) == japanese and all(video._width(p) <= 84 for p in pieces)
+    assert video.split_caption("") == [] and video._cues("", 5, 10) == []
+
+    cues = video._cues("One two three. " * 20, 100, 500)
+    assert cues[0][0] == 100 and cues[-1][1] == 600
+    assert all(a[1] == b[0] and a[0] < a[1] for a, b in zip(cues, cues[1:]))
+    assert len(video._cues("One two three. " * 20, 0, 2)) == 2  # never longer than the clip
+
+    cues = [(1, 90030, r"Set {x} to \N")]
+    assert video.srt_text(cues) == "1\n00:00:00,040 --> 01:00:01,200\nSet {x} to \\N\n"
+    assert video.ass_text(cues, 1920, 1080).endswith(
+        "Dialogue: 0,0:00:00.04,1:00:01.20,Default,,0,0,0,,Set ｛x｝ to \\\u2060N\n")
+
+
+@pytest.mark.skipif(not narration.find_ffmpeg(), reason="needs ffmpeg")
+@pytest.mark.parametrize("fmt, subtitles, embed", [
+    ("mkv", "ass", True), ("mkv", "srt", True), ("mp4", "srt", True), ("mp4", "ass", False)])
+def test_video_encode(tmp_path, fmt, subtitles, embed):
+    from PIL import Image
+    settings = video.VideoSettings(fmt, subtitles, embed, 240)
+    for name, color in (("a.png", "red"), ("b.png", "blue")):
+        Image.new("RGB", (426, 240), color).save(tmp_path / name)
+    with wave.open(str(tmp_path / "clip.wav"), "wb") as f:
+        f.setparams((1, 2, 24000, 0, "NONE", ""))
+        f.writeframes(b"\x00\x10" * 24000 * 40 + b"\x00\x10" * 10)
+    steps = [video.Step(1, 0, "a.png", [video.Part("Hello there.", "clip.wav")]),
+             video.Step(2, 0, "b.png", [video.Part(seconds=2)])]
+    with open(tmp_path / "sound.pcm", "wb") as sound:
+        line, channels = video.lay_out(steps, str(tmp_path), sound)
+    assert channels == 1 and line.images == [(0, "a.png"), (1001, "b.png")] and line.ticks == 1051
+    assert os.path.getsize(tmp_path / "sound.pcm") == 1051 * video.TICK_BYTES
+    text = video.ass_text(line.cues, 426, 240) if subtitles == "ass" else video.srt_text(line.cues)
+    (tmp_path / f"s.{subtitles}").write_text(text, encoding="utf-8")
+    out = video.encode(str(tmp_path), line, channels, f"s.{subtitles}" if embed else None, settings, "T", "en")
+
+    def ffmpeg(*args):
+        return subprocess.run([narration.find_ffmpeg(), "-hide_banner", *args], capture_output=True)
+
+    info = ffmpeg("-i", out).stderr.decode()
+    # ffmpeg finds no picture format if the picture comes after all the sound in the file
+    assert "yuv420p" in info and "Could not find codec parameters" not in info
+    assert ("Subtitle:" in info) == embed and re.search(r"Duration: 00:00:42\.0", info)
+    packets = ffmpeg("-v", "error", "-i", out, "-map", "0:v", "-c", "copy", "-f", "framecrc", "-").stdout.decode()
+    assert len([l for l in packets.split("\n") if l.startswith("0,")]) == len(video.frame_times(line)[0]) < 50
+    for second, blue in ((39.9, False), (40.5, True)):
+        pixel = ffmpeg("-v", "error", "-copyts", "-i", out, "-vf", f"select=lte(t\\,{second}),reverse,scale=1:1", "-frames:v", "1",
+                       "-pix_fmt", "rgb24", "-f", "rawvideo", "-").stdout
+        assert (pixel[2] > pixel[0]) == blue
+
+
+def test_video_needs_tools(tmp_path, monkeypatch):
+    (tmp_path / "talk.md").write_text("# Talk")
+    (tmp_path / "book.yaml").write_text("title: T\nslides: talk.md\n")
+    monkeypatch.setattr("libromorph.builder.check_tools", lambda: "ffmpeg not found")
+    with pytest.raises(BuildError, match="Cannot make videos: ffmpeg not found"):
+        BookBuilder(BookConfig.load(str(tmp_path)), str(tmp_path / "out")).build("video")

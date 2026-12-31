@@ -8,6 +8,7 @@
 
 - 📖 **Dual-Target Compilation**: Converts a single source folder of Markdown chapters into both standalone **EPUB 3** files and interactive static **HTML book websites**.
 - 🖥 **Slidev Slides**: Turns deck files written in [Slidev](https://sli.dev) Markdown into ready-to-run Slidev projects, with LibroMorph's scores, diagrams, callouts and furigana drawn into the slides, and optional voice narration.
+- 🎬 **Slide Videos**: Turns narrated decks into small MKV or MP4 videos with ASS or SRT subtitles.
 - 🎨 **Five Genre-Specific Themes**:
   - `classic-novel`: Elegant literary serif, first-line indents, chapter header flourishes, dropcaps, fleurons (`❦`).
   - `technical`: Clean sans-serif, syntax-highlighted code blocks, admonitions (`note`, `tip`, `warning`, `theorem`), structured formula display.
@@ -68,6 +69,9 @@ libromorph build demo-book -f html -o ./public
 
 # Prepare the Slidev slide decks listed in book.yaml (not part of the default build)
 libromorph build demo-book -f slides
+
+# Make videos of the slide decks, with their narration and subtitles
+libromorph build demo-book -f video
 
 # Optional: install the voice for narrated decks (about 330 MB)
 libromorph narration install
@@ -247,7 +251,14 @@ Welcome. This is said when the slide appears.
 ## 2
 [voice: bf_emma] Another voice, until the next heading.
 [audio: recordings/outro.mp3]
+
+## quiz
+Which chord is this? Take a moment.
+[pause: 5]
+[reveal] It is C major.
 ```
+
+`[pause: 5]` waits that many seconds. `[reveal]` opens the slide's next closed quiz answer, hint or solution, from top to bottom. Both work in the deck's player and in videos.
 
 `{吾輩|wagahai}` is spoken as "wagahai" and shown as 吾輩 in the captions. The deck gets a **Narrate** button and captions; nothing plays until the button is clicked, as browsers require. Moving to another slide or click continues the narration from there. The player is hidden in presenter view and in exports.
 
@@ -267,6 +278,39 @@ narration:
   command: my-tts --voice {voice} --speed {speed} --text-file {input} --out {output}
   voice: any-name-your-tool-knows
 ```
+
+### Videos
+
+`libromorph build my-book -f video` turns each deck into a video in `dist/videos/`, with its narration and subtitles. The default is MKV with ASS subtitles inside. Settings go in `book.yaml`, or on the command line:
+
+```yaml
+video:                    # optional; these are the defaults
+  format: mkv             # or mp4                 --video-format mp4
+  subtitles: ass          # or srt, none           --subtitles srt
+  embed_subtitles: true   # false: separate file   --embed-subtitles no
+  height: 1080            # width follows the deck's aspectRatio   --video-height 720
+  motion: false           # true: record movement          --motion
+```
+
+| | ASS | SRT |
+| --- | --- | --- |
+| **MKV** | inside the video (default), or a separate file | inside the video, or a separate file |
+| **MP4** | separate file only | separate file, or inside the video with `embed_subtitles: true` (converted to MP4's own text format) |
+
+A separate subtitle file has the video's name, so players find it by themselves; keep the two together.
+
+Each slide is encoded once and then held, so files are small: the one-minute demo deck takes about 1 MB at 1080p, half of it sound. The video has a variable frame rate of about one frame per second. Some video editors expect a steady rate and may need it converted first.
+
+Timing follows the **Narrate** button, plus a short pause before each slide's narration. Slides without narration are shown for 3 seconds per click. Text without a voice still appears as a subtitle, for as long as it takes to read, and `[audio: …]` recordings have no subtitles.
+
+Videos need Node.js and npm, Playwright with Chrome or Chromium (`pip install "libromorph[video]"`), and ffmpeg (the one from `libromorph narration install` will do). The first build downloads the deck's Slidev packages.
+
+> [!NOTE]
+> A quiz keeps its answer hidden unless the narration script has a `[reveal]` for it.
+
+By default a video shows a still of each click. With `motion: true` it also records slide transitions, CSS and JavaScript animations, animated SVGs, and GIFs (also animated WebP and PNG) placed as images. Recording takes about as long as the video lasts, and files grow with the amount of movement; pictures that stand still are held as before. GIFs in CSS backgrounds are not kept in time, and embedded `<video>` elements stay still.
+
+### Editing a Deck
 
 > [!NOTE]
 > The project folders are build output. Edit the deck file, not `slides.md` in `dist/`, and build again: `npx slidev` picks up the change, and `node_modules` is kept.

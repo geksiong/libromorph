@@ -16,6 +16,7 @@ from .indexer import BookIndexer
 from .cover import generate_cover_image
 from . import abc_render, abc_audio, mermaid_render, fretboard_render, score_render
 from .slides import build_decks
+from .video import check_tools, make_video
 from .render_utils import RenderError, content_hash, extract_blocks_in_order
 
 
@@ -208,18 +209,27 @@ class BookBuilder:
     def build(self, target_format: str = "all") -> Dict[str, Any]:
         """
         Builds the book.
-        target_format: 'epub', 'html', 'all' (EPUB and HTML) or 'slides'.
-        Returns a dict of output file/folder paths (a list of folders for 'slides').
+        target_format: 'epub', 'html', 'all' (EPUB and HTML), 'slides' or 'video'.
+        Returns a dict of output file/folder paths (lists for 'slides' and 'video').
         """
         os.makedirs(self.output_dir, exist_ok=True)
         results = {}
 
         # Slides are built from their own files and need no chapters or cover
-        if target_format == "slides":
+        if target_format in ("slides", "video"):
             if not self.config.slides:
                 raise BuildError("No slide decks: list the deck files under 'slides:' in book.yaml.")
             try:
-                results["slides"] = build_decks(self.config, self.output_dir, SVG_BLOCK_TYPES)
+                reason = check_tools() if target_format == "video" else None
+                if reason:
+                    raise BuildError(f"Cannot make videos: {reason}")
+                projects = build_decks(self.config, self.output_dir, SVG_BLOCK_TYPES)
+                if target_format == "video":
+                    folder = os.path.join(self.output_dir, "videos")
+                    results["video"] = [path for project in projects for path in make_video(
+                        project, folder, self.config.video, self.config.language)]
+                else:
+                    results["slides"] = projects
             except RenderError as e:
                 raise BuildError(str(e))
             return results

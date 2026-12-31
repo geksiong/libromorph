@@ -6,6 +6,7 @@ A narration script is a Markdown file next to the deck, with one heading per sli
     ## intro            <- the slide's `routeAlias`, or its number
     Welcome.
     [click] Said after the slide's first click.
+    [pause: 5] [reveal] Said five seconds later, with the slide's first hidden answer open.
 
 Each stretch of text becomes an MP3 clip, kept in the book's `.cache/narration` folder and
 synthesized again only when its text or voice changes. A small Slidev addon plays the clips
@@ -49,7 +50,7 @@ ADDON_DIR = "libromorph-narration"             # in the Slidev project
 CLIPS_DIR = os.path.join("libromorph", "narration")  # in the project's public/
 
 HEADING = re.compile(r"^#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$")
-DIRECTIVE = re.compile(r"\[(click|voice|audio)\b([^\]]*)\]")
+DIRECTIVE = re.compile(r"\[(click|voice|audio|pause|reveal)\b([^\]]*)\]")
 RUBY = re.compile(r"\{([^{}|]+)\|([^{}|]+)\}")
 MARKUP = re.compile(r"\*\*|__|`|(?<!\w)[*_](?=\S)|(?<=\S)[*_](?!\w)")
 
@@ -88,13 +89,15 @@ class NarrationSettings:
 
 @dataclass
 class Segment:
-    """Text spoken, or a recording played, at one click of a slide."""
+    """Text spoken, a recording played, a pause or a reveal, at one click of a slide."""
     click: int
     where: str
     voice: str = ""
     speech: str = ""   # what the voice reads; paragraphs separated by blank lines
     caption: str = ""
     recording: Optional[str] = None
+    pause: float = 0       # seconds
+    reveal: bool = False   # opens the slide's next quiz answer, hint or solution
 
 
 # ---------------------------------------------------------------------------
@@ -154,6 +157,17 @@ def _segments(body: str, first: int, name: str, folder: str, voice: str) -> List
             if target <= click:
                 raise NarrationError(f"{where(m.start())}: '{m.group()}' comes after click {click}")
             click = target
+            continue
+        if kind == "reveal":
+            if value:
+                raise NarrationError(f"{where(m.start())}: write [reveal], not '{m.group()}'")
+            segments.append(Segment(click, where(m.start()), reveal=True))
+            continue
+        if kind == "pause":
+            seconds = value.lstrip(": ")
+            if not re.fullmatch(r"\d+(\.\d+)?", seconds) or not 0 < float(seconds) <= 600:
+                raise NarrationError(f"{where(m.start())}: write [pause: 5], in seconds up to 600, not '{m.group()}'")
+            segments.append(Segment(click, where(m.start()), pause=float(seconds)))
             continue
         value = value[1:].strip() if value.startswith(":") else ""
         if not value:
@@ -320,7 +334,7 @@ def _run_command(missing: Dict[str, Segment], settings: NarrationSettings):
 
 def synthesize(segments: List[Segment], settings: NarrationSettings, cache_dir: str) -> Dict[str, str]:
     """Makes the clips that are not cached yet; returns the clips there are, by name."""
-    spoken = {_clip_name(s, settings): s for s in segments if not s.recording}
+    spoken = {_clip_name(s, settings): s for s in segments if s.speech}
     paths = {name: os.path.join(cache_dir, name) for name in spoken}
     if settings.engine == "kokoro":
         for s in spoken.values():
@@ -366,6 +380,10 @@ def add_narration(script: str, project: str, book_dir: str, settings: NarrationS
     for key, segments in slides.items():
         data[key] = []
         for s in segments:
+            if s.pause or s.reveal:
+                data[key].append({"click": s.click, "text": "", "src": None,
+                                  **({"reveal": True} if s.reveal else {"pause": s.pause})})
+                continue
             if s.recording:
                 source = s.recording
                 clip = content_hash(source)[:20] + os.path.splitext(source)[1].lower()

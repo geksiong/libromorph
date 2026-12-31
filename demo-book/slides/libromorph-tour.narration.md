@@ -1,4 +1,5 @@
-<!-- One heading per slide: its routeAlias, or its number. [click] advances the slide. -->
+<!-- One heading per slide: its routeAlias, or its number. [click] advances the slide,
+     [pause: 5] waits, and [reveal] opens a quiz answer. -->
 
 ## welcome
 
@@ -32,4 +33,7 @@ Callouts hold ordinary slide content, and Mermaid diagrams are drawn by Slidev i
 
 ## quiz
 
-Finally, a question for you. Which command prepares this deck? Take a moment, then click to reveal the answer.
+Finally, a question for you. Which command prepares this deck? Take a moment to think about it.
+
+[pause: 5]
+[reveal] It is the second one. Decks are only built when you ask for them.

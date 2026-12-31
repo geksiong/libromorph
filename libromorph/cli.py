@@ -14,6 +14,7 @@ from .abc_render import RENDERER_CHOICES as ABC_RENDERER_CHOICES
 from .mermaid_render import RENDERER_CHOICES as MERMAID_RENDERER_CHOICES
 from .score_render import ABCTAB_RENDERER_CHOICES, JIANPU_RENDERER_CHOICES
 from .abc_audio import SYNTH_CHOICES as ABC_SYNTH_CHOICES
+from .video import FORMATS as VIDEO_FORMATS, SUBTITLES as VIDEO_SUBTITLES
 
 
 THEMES = {
@@ -33,11 +34,12 @@ def create_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command", help="Available commands")
 
     # Command: build
-    build_parser = subparsers.add_parser("build", help="Build an EPUB, HTML website or Slidev slides from a markdown folder.")
+    build_parser = subparsers.add_parser("build", help="Build an EPUB, HTML website, Slidev slides or videos from a markdown folder.")
     build_parser.add_argument("book_dir", nargs="?", default=".", help="Path to markdown book folder (default: current directory)")
     build_parser.add_argument("-o", "--output-dir", help="Output directory (default: <book_dir>/dist)")
-    build_parser.add_argument("-f", "--format", choices=["all", "epub", "html", "slides"], default="all",
-                              help="Output format: all (EPUB and HTML, the default), epub, html, or slides (Slidev projects)")
+    build_parser.add_argument("-f", "--format", choices=["all", "epub", "html", "slides", "video"], default="all",
+                              help="Output format: all (EPUB and HTML, the default), epub, html, "
+                                   "slides (Slidev projects), or video (of the slides, with their narration)")
     build_parser.add_argument("-t", "--theme", choices=list(THEMES.keys()), help="Genre style theme")
     build_parser.add_argument("--vertical", action="store_true", help="Enable vertical writing mode (vertical-rl) for CJK text")
     build_parser.add_argument("--horizontal", action="store_true", help="Force horizontal writing mode")
@@ -69,6 +71,13 @@ def create_parser() -> argparse.ArgumentParser:
 
     build_parser.add_argument("--no-narration", action="store_true",
                               help="Leave the voice narration out of Slidev decks")
+    build_parser.add_argument("--video-format", choices=VIDEO_FORMATS, help="Video file type (default: mkv)")
+    build_parser.add_argument("--subtitles", choices=VIDEO_SUBTITLES, help="Subtitle type of videos (default: ass)")
+    build_parser.add_argument("--embed-subtitles", choices=["yes", "no"],
+                              help="Put subtitles inside the video, or in a separate file (default: yes for MKV, no for MP4)")
+    build_parser.add_argument("--video-height", type=int, metavar="PIXELS", help="Height of the video (default: 1080)")
+    build_parser.add_argument("--motion", action="store_true", default=None,
+                              help="Record transitions, animations and GIFs in videos (slower to build, larger files)")
 
     # Command: narration
     narration_parser = subparsers.add_parser(
@@ -223,6 +232,9 @@ def main():
 
         if args.no_narration:
             overrides["narrate"] = False
+        video = {"format": args.video_format, "subtitles": args.subtitles, "height": args.video_height, "motion": args.motion,
+                 "embed_subtitles": args.embed_subtitles and args.embed_subtitles == "yes"}
+        overrides["video_options"] = {k: v for k, v in video.items() if v is not None}
 
         try:
             config = BookConfig.load(book_dir, overrides=overrides)
@@ -233,7 +245,7 @@ def main():
             print(f"  Author     : {config.author}")
             print(f"  Genre Theme: {config.theme}")
             print(f"  Vertical   : {'Yes (vertical-rl)' if config.vertical_layout else 'No (horizontal)'}")
-            if args.format == "slides":
+            if args.format in ("slides", "video"):
                 print(f"  Decks      : {len(config.slides)}")
             else:
                 print(f"  Chapters   : {len(config.chapters)} chapters detected")
@@ -247,6 +259,9 @@ def main():
             if "html" in results:
                 print(f"  • HTML Website  : {results['html']}")
                 print(f"\nTo preview in your browser:\n  libromorph serve {results['html']}\n")
+            for path in results.get("video", []):
+                print(f"  • {'Video' if path.endswith(VIDEO_FORMATS) else 'Subtitles':<13} : {path} "
+                      f"({os.path.getsize(path) / 1e6:.2f} MB)")
             for project in results.get("slides", []):
                 print(f"  • Slidev Deck   : {project}")
             if results.get("slides"):

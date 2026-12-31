@@ -11,6 +11,7 @@ from typing import List, Optional, Dict, Any
 
 from .abc_audio import parse_formats
 from .narration import NarrationSettings
+from .video import VideoSettings
 
 
 @dataclass
@@ -131,6 +132,8 @@ class BookConfig:
     # Narration script of each narrated deck, by the deck's path
     narration_scripts: Dict[str, str] = field(default_factory=dict)
     narration: NarrationSettings = field(default_factory=NarrationSettings)
+    # Videos of the decks, made with `-f video`
+    video: VideoSettings = field(default_factory=VideoSettings)
 
     @property
     def has_parts(self) -> bool:
@@ -296,6 +299,11 @@ class BookConfig:
                     raise ValueError(f"Narration script '{deck['narration']}' not found")
                 narration_scripts[slides[-1]] = script
         narration = NarrationSettings.load(data.get("narration"))
+        # video_options: the settings given on the command line
+        video_conf = data.get("video") or {}
+        if isinstance(video_conf, dict):
+            video_conf = {**video_conf, **data.get("video_options", {})}
+        video = VideoSettings.load(video_conf)
         deck_names = [os.path.splitext(os.path.basename(p))[0] for p in slides]
         for p, name in zip(slides, deck_names):
             if not os.path.isfile(p):
@@ -456,4 +464,5 @@ class BookConfig:
             slides=slides,
             narration_scripts=narration_scripts if data.get("narrate", True) else {},
             narration=narration,
+            video=video,
         )

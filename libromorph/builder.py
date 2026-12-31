@@ -61,8 +61,8 @@ class BookBuilder:
 
     def _resolve_theme_css(self) -> str:
         """Locates the CSS stylesheet for the configured genre theme or custom path."""
-        if self.config.custom_css and os.path.exists(self.config.custom_css):
-            return os.path.abspath(self.config.custom_css)
+        if self.config.custom_css:
+            return self.config.custom_css
         
         theme_path = os.path.join(THEMES_DIR, self.config.theme, "style.css")
         if os.path.exists(theme_path):

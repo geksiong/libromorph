@@ -17,8 +17,6 @@ index:
   enabled: true
   title: "Index of Subjects and Names"
 
-math: "auto"
-
 # Slidev decks, built with: libromorph build demo-book -f slides
 slides:
   - file: slides/libromorph-tour.md

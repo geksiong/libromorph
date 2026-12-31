@@ -1823,3 +1823,41 @@ def test_video_needs_tools(tmp_path, monkeypatch):
     monkeypatch.setattr("libromorph.builder.check_tools", lambda: "ffmpeg not found")
     with pytest.raises(BuildError, match="Cannot make videos: ffmpeg not found"):
         BookBuilder(BookConfig.load(str(tmp_path)), str(tmp_path / "out")).build("video")
+
+
+def test_custom_css_is_found_in_the_book_folder(tmp_path):
+    (tmp_path / "ch.md").write_text("# X")
+    (tmp_path / "my.css").write_text("p { color: teal }")
+    book = tmp_path / "book.yaml"
+    book.write_text("title: T\ncustom_css: my.css\n")
+    results = BookBuilder(BookConfig.load(str(tmp_path)), str(tmp_path / "out")).build("html")
+    themes = [os.path.join(d, f) for d, _, files in os.walk(tmp_path / "out") for f in files if f == "theme.css"]
+    assert results["html"] and themes
+    with open(themes[0]) as f:
+        assert f.read() == "p { color: teal }"
+    book.write_text("title: T\ncustom_css: no.css\n")
+    with pytest.raises(ValueError, match="custom_css: stylesheet 'no.css' not found"):
+        BookConfig.load(str(tmp_path))
+
+
+def test_documentation_links():
+    """Every relative link and heading anchor in the README and docs exists."""
+    docs = os.path.join(ROOT_DIR, "docs")
+    pages = [os.path.join(ROOT_DIR, "README.md")] + [os.path.join(docs, n) for n in sorted(os.listdir(docs))]
+
+    def read(path):
+        with open(path, encoding="utf-8") as f:
+            return re.sub(r"^ *(`{3,}|~{3,}).*?^ *\1 *$", "", f.read(), flags=re.M | re.S)
+
+    def anchors(path):
+        return {re.sub(r"[^\w\- ]", "", h.lower()).strip().replace(" ", "-")
+                for h in re.findall(r"^#+ (.*)", read(path), re.M)}
+
+    for page in pages:
+        for link in re.findall(r"\]\(([^)\s]+)\)", re.sub(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)", "", read(page))):
+            if re.match(r"[a-z]+:", link):
+                continue
+            path, _, anchor = link.partition("#")
+            target = os.path.normpath(os.path.join(os.path.dirname(page), path)) if path else page
+            assert os.path.exists(target), f"{page}: {link}"
+            assert not anchor or anchor in anchors(target), f"{page}: {link}"

@@ -94,7 +94,6 @@ class BookConfig:
     index_enabled: bool = True
     index_title: str = "Index"
     index_chapter_labels: str = "number"
-    math_mode: str = "auto"
     custom_css: Optional[str] = None
     abc_renderer: str = "auto"
     mermaid_renderer: str = "auto"
@@ -197,8 +196,6 @@ class BookConfig:
                 raise ValueError(
                     f"index.chapter_labels must be 'number' or 'title', not '{index_chapter_labels}'")
 
-        math_mode = data.get("math", "auto")
-
         # Discover or load cover image
         cover = data.get("cover")
         if cover:
@@ -215,7 +212,11 @@ class BookConfig:
                 if cover:
                     break
 
-        custom_css = data.get("custom_css")
+        custom_css = data.get("custom_css") or None
+        if custom_css:
+            custom_css = os.path.join(book_dir, str(custom_css))
+            if not os.path.isfile(custom_css):
+                raise ValueError(f"custom_css: stylesheet '{data['custom_css']}' not found")
         abc_renderer = str(data.get("abc_renderer", "auto")).lower()
         mermaid_renderer = str(data.get("mermaid_renderer", "auto")).lower()
         fretboard_renderer = str(data.get("fretboard_renderer", "auto")).lower()
@@ -435,7 +436,6 @@ class BookConfig:
             index_enabled=index_enabled,
             index_title=index_title,
             index_chapter_labels=index_chapter_labels,
-            math_mode=math_mode,
             custom_css=custom_css,
             abc_renderer=abc_renderer,
             mermaid_renderer=mermaid_renderer,

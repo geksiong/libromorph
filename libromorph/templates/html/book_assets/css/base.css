@@ -336,8 +336,9 @@ ruby rp {
   background: rgba(37, 99, 235, 0.15);
 }
 
-/* ABC Music Score Notation */
-.abc-score {
+/* ABC Music Score Notation; .lm-score is jianpu and lute tablature */
+.abc-score,
+.lm-score {
   margin: 1.6em 0;
   padding: 1em 1.2em;
   border: 1px solid var(--lm-abc-border, #e2e8f0);
@@ -350,6 +351,7 @@ ruby rp {
 /* abcjs renders the title inside the SVG, so only label the EPUB fallback
    and listening items, whose notation is hidden */
 .abc-score-epub[data-title]::before,
+.lm-score-epub[data-title]::before,
 .abc-listen[data-title]::before {
   content: "🎵 " attr(data-title);
   display: block;
@@ -451,7 +453,8 @@ ruby rp {
 }
 
 /* EPUB ABC: build-time rendered SVG images */
-.abc-score-epub img.abc-svg {
+.abc-score-epub img.abc-svg,
+.lm-score-epub img.lm-score-svg {
   display: block;
   max-width: 100%;
   height: auto;
@@ -459,7 +462,8 @@ ruby rp {
 }
 
 /* EPUB ABC fallback: just show the notation */
-.abc-score-epub .abc-source {
+.abc-score-epub .abc-source,
+.lm-score-epub .abc-source {
   margin: 0;
   padding: 0.8em 1em;
   background: #f8fafc;
@@ -698,6 +702,83 @@ ruby rp {
 .rg-error {
   color: #b91c1c;
   font-style: italic;
+}
+
+/* Jianpu and lute tablature in the web reader (js/scores.js) */
+.lm-score-render {
+  min-height: 60px;
+}
+/* abctabjs marks the place of playback from the start: show it once it is used */
+.lm-score-tune {
+  --abctab-highlight: currentColor;
+}
+.lm-score-tune:not(.lm-score-cued) .abctab-cursor {
+  display: none;
+}
+.lm-score-tune.lm-score-cued {
+  --abctab-highlight: var(--lm-primary-accent, #2b6cb0);
+}
+.lm-score-render svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0 auto;
+}
+/* abctabjs draws in black: follow the page colors instead */
+.lm-score-tune svg {
+  fill: currentColor;
+  stroke: currentColor;
+}
+.lm-score-tune + .lm-score-tune {
+  margin-top: 1.6em;
+}
+.lm-score-seekable .mj-event {
+  cursor: pointer;
+}
+.lm-score-render .lm-playing {
+  color: var(--lm-primary-accent, #2b6cb0);
+}
+.lm-score-render .abc-error {
+  text-indent: 0;
+}
+.lm-score-render .lm-score-title,
+.lm-score-render .lm-score-composer,
+.lm-score-render .lm-score-words {
+  margin: 0;
+  text-indent: 0;
+}
+.lm-score-render .lm-score-title {
+  font-size: 1.2em;
+  font-weight: 700;
+  text-align: center;
+}
+.lm-score-render .lm-score-composer {
+  font-size: 0.88em;
+  text-align: right;
+}
+.lm-score-render .lm-score-words {
+  margin-top: 0.8em;
+  white-space: pre-line;
+  text-align: left;
+}
+.lm-score-player {
+  display: flex;
+  gap: 0.5em;
+  justify-content: center;
+  margin-top: 0.8em;
+}
+.lm-score-player button {
+  font: inherit;
+  font-size: 0.85em;
+  padding: 0.3em 0.9em;
+  color: inherit;
+  background: transparent;
+  border: 1px solid var(--lm-abc-border, #e2e8f0);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.lm-score-player button:hover {
+  border-color: currentColor;
 }
 
 /* Fretboard.js and Fretdrom diagrams */

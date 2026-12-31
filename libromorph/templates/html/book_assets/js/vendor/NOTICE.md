@@ -2,6 +2,10 @@ Bundled JavaScript for offline HTML books:
 
 - `fretboard.umd.js`: @moonwave99/fretboard.js 0.2.13, ISC license, Copyright (c) 2020 Diego Caponera. Source: https://github.com/moonwave99/fretboard.js
 - `fretdrom.min.js`: Fretdrom 0.4.0, MIT license. Built from the npm package using esbuild with a small entry point that parses JSON5 and calls `renderSVG`. Source: https://github.com/morganp/fretdrom
+- `musojianpu.js` and `jianzipu-font.js`: musojianpu (MIT) and the JianZiPu font (SIL Open Font License 1.1). Source: https://github.com/geksiong/musojianpu. Notices: `musojianpu.LICENSES.txt`
+- `abctabjs.js`: abctabjs and VexFlow (MIT), with VexFlow's fonts (SIL Open Font License 1.1). Source: https://github.com/geksiong/abctabjs. Notices: `abctabjs.LICENSES.txt`
+
+The last three are built by `tools/vendor_scores.py`, and copied only into books that use them. The first line of each library names its version and commit. `libromorph/assets/abctab-outlines.json.gz` holds glyph outlines derived from VexFlow's music and text fonts, under the same SIL Open Font License.
 
 These bundles include their npm dependencies. The original packages' license terms apply to the bundled code.
 

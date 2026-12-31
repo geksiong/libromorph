@@ -31,6 +31,7 @@ include = ["libromorph*"]
 
 [tool.setuptools.package-data]
 libromorph = [
+    "assets/*",
     "filters/*.lua",
     "templates/**/*",
     "themes/**/*",

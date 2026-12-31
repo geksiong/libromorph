@@ -14,7 +14,7 @@ from jinja2 import Environment, FileSystemLoader
 from .config import BookConfig, ChapterInfo, PartInfo
 from .indexer import BookIndexer
 from .cover import generate_cover_image
-from . import abc_render, abc_audio, mermaid_render, fretboard_render
+from . import abc_render, abc_audio, mermaid_render, fretboard_render, score_render
 from .render_utils import RenderError, content_hash, extract_blocks_in_order
 
 
@@ -39,6 +39,10 @@ SVG_BLOCK_TYPES = [
      fretboard_render.render_fretboard_blocks, "fretboard_renderer", "LIBROMORPH_FRETBOARD_SVG_DIR"),
     ("fretdrom", fretboard_render.extract_fretdrom_blocks, fretboard_render.resolve_fretdrom_renderer,
      fretboard_render.render_fretdrom_blocks, "fretdrom_renderer", "LIBROMORPH_FRETDROM_SVG_DIR"),
+    ("jianpu", score_render.extract_jianpu_blocks, score_render.resolve_jianpu_renderer,
+     score_render.render_jianpu_blocks, "jianpu_renderer", "LIBROMORPH_JIANPU_SVG_DIR"),
+    ("abctab", score_render.extract_abctab_blocks, score_render.resolve_abctab_renderer,
+     score_render.render_abctab_blocks, "abctab_renderer", "LIBROMORPH_ABCTAB_SVG_DIR"),
 ]
 
 
@@ -434,11 +438,15 @@ class BookBuilder:
         shutil.copy2(os.path.join(src_assets, "css", "reader.css"), os.path.join(css_dest, "reader.css"))
         shutil.copy2(self._resolve_theme_css(), os.path.join(css_dest, "theme.css"))
 
-        for js_file in ["quiz.js", "reader.js", "search.js", "abc.js", "mermaid-init.js", "fretboard-init.js"]:
+        for js_file in ["quiz.js", "reader.js", "search.js", "abc.js", "mermaid-init.js", "fretboard-init.js",
+                        "scores.js"]:
             src_js = os.path.join(src_assets, "js", js_file)
             if os.path.exists(src_js):
                 shutil.copy2(src_js, os.path.join(js_dest, js_file))
-        shutil.copytree(os.path.join(src_assets, "js", "vendor"), os.path.join(js_dest, "vendor"), dirs_exist_ok=True)
+        # The jianpu and tablature libraries are large: copied below if a page uses them
+        score_files = {engine: [*spec["vendor"], spec["licenses"]] for engine, spec in score_render.ENGINES.items()}
+        shutil.copytree(os.path.join(src_assets, "js", "vendor"), os.path.join(js_dest, "vendor"), dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns(*(name for names in score_files.values() for name in names)))
 
         # Copy book cover image
         cover_filename = ""
@@ -493,6 +501,9 @@ class BookBuilder:
                 body_html = res.stdout
                 if isinstance(page, PartInfo):
                     body_html = f'<section class="part-opener">\n{body_html}</section>\n'
+                score_engines = [e for e in score_files if f' data-engine="{e}"' in body_html]
+                for name in (name for e in score_engines for name in score_files[e]):
+                    shutil.copy2(os.path.join(src_assets, "js", "vendor", name), os.path.join(js_dest, "vendor", name))
                 prev_ch = pages[i - 1] if i > 0 else None
                 next_ch = pages[i + 1] if i < len(pages) - 1 else None
 
@@ -504,6 +515,7 @@ class BookBuilder:
                     prev_chapter=prev_ch,
                     next_chapter=next_ch,
                     content=body_html,
+                    score_engines=score_engines,
                     has_index=has_index
                 )
 

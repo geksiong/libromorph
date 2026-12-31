@@ -15,6 +15,32 @@ K:D
 F F G A | A G F E | D D E F | F3/2 E/ E2 |
 ```
 
+## Numbered Notation with Jianpu
+
+A `jianpu` block writes the same tune in [numbered notation]{.index entry="Music!Jianpu"}, where 1 is the keynote. Underlines halve a note and dashes lengthen it.
+
+```jianpu
+T:Ode to Joy
+K:D
+M:4/4
+Q:100
+| 3 3 4 5 | 5 4 3 2 | 1 1 2 3 | 3. 2/ 2 - |]
+```
+
+## Lute Tablature
+
+An `abctab` block sets [lute tablature]{.index entry="Music!Lute Tablature"}. In this French style, letters are frets, with `a` for an open string, and the signs above the staff give the rhythm.
+
+```{.abctab alt="Four bars of French lute tablature"}
+X:1
+T:Four bars for the lute
+M:4/4
+L:1/4
+Q:1/4=80
+K:frenchtab
+[a,bc,a1] ,c d a | [,da,c2] a2 | c/ d/ c1 a ,d | [,aa,c4] |]
+```
+
 ## Chord Shapes
 
 Each line of a `chord` block draws one shape. Frets run from the lowest string to the highest; `x` means muted and `0` means open. Finger numbers can reveal barres.

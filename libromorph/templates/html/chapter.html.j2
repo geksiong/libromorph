@@ -144,5 +144,10 @@
   <script src="assets/js/vendor/fretboard.umd.js"></script>
   <script src="assets/js/vendor/fretdrom.min.js"></script>
   <script src="assets/js/fretboard-init.js"></script>
+  {% if score_engines %}
+  {% if 'jianpu' in score_engines %}<script src="assets/js/vendor/musojianpu.js"></script>{% endif %}
+  {% if 'abctab' in score_engines %}<script src="assets/js/vendor/abctabjs.js"></script>{% endif %}
+  <script src="assets/js/scores.js"></script>
+  {% endif %}
 </body>
 </html>

@@ -13,7 +13,8 @@ from libromorph.config import BookConfig
 from libromorph.builder import BookBuilder
 from libromorph.indexer import BookIndexer, slugify
 from libromorph.cover import generate_cover_image
-from libromorph import abc_render, abc_audio, mermaid_render, fretboard_render
+from libromorph import abc_render, abc_audio, mermaid_render, fretboard_render, score_render
+from libromorph.render_utils import RenderError, check_playwright, content_hash
 
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -683,6 +684,130 @@ def test_fret_diagram_filter_epub_embeds_svg():
             content = archive.read("EPUB/text/ch001.xhtml").decode("utf-8")
             assert content.count('class="lm-fret-diagram lm-fret-diagram-epub"') == 2
             assert len([name for name in archive.namelist() if name.endswith(".svg")]) == 2
+
+
+SCORES_INPUT = """
+```jianpu
+T:Scale </script>
+| 1 2 3 4 | 5 - - - |]
+```
+```{.jianpu #zen fingering=arabic view=shakuhachi alt="Kana"}
+T:Scale </script>
+| 1 2 3 4 | 5 - - - |]
+```
+```abctab
+X:1
+T:Lute
+C:Anon
+M:4/4
+L:1/4
+K:frenchtab
+[a,bc,a1] ,c d a | [,aa,c4] |]
+W:A verse
+```
+"""
+
+
+def test_score_filter_html():
+    res = _run_filter(SCORES_INPUT)
+    assert res.returncode == 0, res.stderr
+    assert '<div class="lm-score" id="jianpu-score-1" data-engine="jianpu" data-player>' in res.stdout
+    assert 'id="zen" data-engine="jianpu" data-options="view=shakuhachi fingering=arabic" data-player>' in res.stdout
+    assert 'id="abctab-score-1" data-engine="abctab"' in res.stdout
+    assert 'aria-label="Kana"' in res.stdout
+    assert 'aria-label="Tablature score: Lute"' in res.stdout
+    # The source can't end its script element early
+    assert "T:Scale <\\/script>" in res.stdout
+    assert res.stdout.count("</script>") == 3
+    # abc blocks still go to abcjs
+    assert 'class="abc-score"' in _run_filter("```abc\nX:1\nK:C\nC\n```\n").stdout
+
+
+def _score_epub(tmpdir, env):
+    epub_path = os.path.join(tmpdir, "scores.epub")
+    res = subprocess.run(["pandoc", "-f", "markdown", "-t", "epub3", f"--lua-filter={FILTER_PATH}", "-o", epub_path],
+                         input=SCORES_INPUT, capture_output=True, text=True, env=dict(os.environ, **env))
+    assert res.returncode == 0, res.stderr
+    with zipfile.ZipFile(epub_path) as archive:
+        return (archive.read("EPUB/text/ch001.xhtml").decode("utf-8"),
+                [archive.read(n).decode("utf-8") for n in archive.namelist() if n.endswith(".svg")])
+
+
+def test_score_filter_epub(tmp_path):
+    content, svgs = _score_epub(str(tmp_path), {})
+    assert not svgs and content.count('<pre class="abc-source">') == 3
+
+    # Python and Lua agree on the key of each drawing, options included
+    env = {}
+    for name, extract, count in (("JIANPU", score_render.extract_jianpu_blocks, 2),
+                                 ("ABCTAB", score_render.extract_abctab_blocks, 1)):
+        svg_dir = tmp_path / name
+        svg_dir.mkdir()
+        keys = extract(SCORES_INPUT)
+        assert len(set(keys)) == count
+        for key in keys:
+            (svg_dir / f"{content_hash(key)}-1.svg").write_text(
+                f'<svg xmlns="http://www.w3.org/2000/svg" width="{len(key)}" height="10"></svg>')
+        env[f"LIBROMORPH_{name}_SVG_DIR"] = str(svg_dir)
+    content, svgs = _score_epub(str(tmp_path), env)
+    assert len(svgs) == 3 and content.count('class="lm-score-svg"') == 3
+    assert "abc-source" not in content
+
+
+def test_score_renderer_resolution(monkeypatch):
+    assert score_render.resolve_jianpu_renderer("none") is None
+    with pytest.raises(RenderError, match="Unknown abctab_renderer"):
+        score_render.resolve_abctab_renderer("abcjs")
+    monkeypatch.setattr(score_render, "check_playwright", lambda: "missing")
+    assert score_render.resolve_jianpu_renderer("auto") is None
+    with pytest.raises(RenderError, match=r"libromorph\[music\]"):
+        score_render.resolve_abctab_renderer("abctabjs")
+    monkeypatch.setattr(score_render, "check_playwright", lambda: None)
+    assert score_render.resolve_jianpu_renderer("auto") == "musojianpu"
+    assert score_render.resolve_abctab_renderer("auto") == "abctabjs"
+
+
+@pytest.mark.skipif(check_playwright() is not None, reason="needs Playwright and Chrome/Chromium")
+def test_score_rendering(tmp_path, capsys):
+    guqin = "I:instrument guqin\nM:4/4\n| 5, 6, 1 2 3 |\nq: 散勾一 散挑二"
+    assert score_render.render_jianpu_blocks("musojianpu", [guqin, "%%libromorph view=jianzi\n" + guqin],
+                                             str(tmp_path)) == 2
+    svgs = [(tmp_path / f"{content_hash(t)}-1.svg").read_text(encoding="utf-8")
+            for t in (guqin, "%%libromorph view=jianzi\n" + guqin)]
+    assert svgs[0] != svgs[1]
+    assert all("currentColor" not in s and "font-family=\"JianZiPu" not in s for s in svgs)
+    # The bar is too long for the meter
+    assert "Warning: jianpu score 'untitled', line 3: " in capsys.readouterr().out
+
+    tunes = score_render.extract_abctab_blocks(SCORES_INPUT)[0] + "\n\nX:2\nT:Second\nL:1/4\nK:frenchtab\na b |]\n"
+    score_render.render_abctab_blocks("abctabjs", [tunes], str(tmp_path))
+    first, second = [(tmp_path / f"{content_hash(tunes)}-{n}.svg").read_text(encoding="utf-8") for n in (1, 2)]
+    # Only the words that the page adds are text: music signs are outlines
+    assert re.findall(r"<text[^>]*>([^<]*)</text>", first) == ["Anon", "Lute", "A verse"]
+    assert re.findall(r"<text[^>]*>([^<]*)</text>", second) == ["Second"]
+
+    with pytest.raises(RenderError, match="invalid view"):
+        score_render.render_jianpu_blocks("musojianpu", ["%%libromorph view=x\n| 1 |"], str(tmp_path))
+
+
+def test_score_libraries_only_in_books_that_use_them(tmp_path):
+    book = tmp_path / "book"
+    book.mkdir()
+    (book / "01-a.md").write_text("# A\n\nPlain.\n", encoding="utf-8")
+    vendor = tmp_path / "out" / "html" / "assets" / "js" / "vendor"
+
+    def build():
+        BookBuilder(config=BookConfig.load(str(book)), output_dir=str(tmp_path / "out")).build("html")
+        return {p.name for p in vendor.iterdir()}
+
+    assert not {"musojianpu.js", "abctabjs.js", "jianzipu-font.js"} & build()
+    (book / "02-b.md").write_text("# B\n\n```jianpu\n| 1 2 3 4 |\n```\n", encoding="utf-8")
+    files = build()
+    assert {"musojianpu.js", "jianzipu-font.js", "musojianpu.LICENSES.txt"} <= files
+    assert "abctabjs.js" not in files
+    pages = [p.read_text(encoding="utf-8") for p in sorted((tmp_path / "out" / "html").glob("chapter-*.html"))]
+    assert ["js/scores.js" in p for p in pages] == [False, True]
+    assert "abctabjs.js" not in pages[1]
 
 
 def test_callout_filter():

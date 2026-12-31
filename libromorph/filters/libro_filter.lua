@@ -9,12 +9,17 @@ local abc_counter = 0
 local mermaid_counter = 0
 local fretboard_counter = 0
 local fretdrom_counter = 0
+local score_counters = { jianpu = 0, abctab = 0 }
 -- Directories of build-time rendered SVGs (<sha1>-<n>.svg), set by the builder
 local abc_svg_dir = os.getenv("LIBROMORPH_ABC_SVG_DIR")
 local mermaid_svg_dir = os.getenv("LIBROMORPH_MERMAID_SVG_DIR")
 local fretboard_svg_dir = os.getenv("LIBROMORPH_FRETBOARD_SVG_DIR")
 local fretdrom_svg_dir = os.getenv("LIBROMORPH_FRETDROM_SVG_DIR")
--- Web reader: playback controls below ABC scores unless the builder turns them off
+local score_svg_dirs = {
+  jianpu = os.getenv("LIBROMORPH_JIANPU_SVG_DIR"),
+  abctab = os.getenv("LIBROMORPH_ABCTAB_SVG_DIR"),
+}
+-- Web reader: playback controls below scores unless the builder turns them off
 local abc_player = os.getenv("LIBROMORPH_ABC_PLAYER") ~= "0"
 -- Book-wide swing percentage for the web player; a score can override it with %%MIDI swing N
 local abc_swing = tonumber(os.getenv("LIBROMORPH_ABC_SWING") or "") or 0
@@ -1169,10 +1174,61 @@ local function fretboard_block(block, engine)
     script_type, block.text:gsub("</", "<\\/")))
 end
 
--- Process CodeBlock elements (ABC music, Mermaid diagrams, chord diagrams)
+-- Jianpu (musojianpu) and lute tablature (abctabjs) scores
+local SCORE_NAMES = { jianpu = "Jianpu score", abctab = "Tablature score" }
+-- Attributes that change the drawing (same names and order as in score_render.py)
+local SCORE_OPTIONS = { jianpu = { "view", "school", "fingering" }, abctab = { "line-breaks" } }
+
+local function score_block(block, engine)
+  score_counters[engine] = score_counters[engine] + 1
+  local block_id = block.identifier ~= "" and block.identifier
+    or (engine .. "-score-" .. score_counters[engine])
+  local title = ("\n" .. block.text .. "\n"):match("\nT:[ \t]*([^\n]-)%s*\n") or ""
+  local alt = block.attributes["alt"]
+    or (SCORE_NAMES[engine] .. (title ~= "" and (": " .. title) or ""))
+  local options = {}
+  for _, name in ipairs(SCORE_OPTIONS[engine]) do
+    if block.attributes[name] then table.insert(options, name .. "=" .. block.attributes[name]) end
+  end
+  options = table.concat(options, " ")
+
+  if is_epub then
+    -- The builder keys drawings by text and options, see score_render.py
+    local key = options ~= "" and ("%%libromorph " .. options .. "\n" .. block.text) or block.text
+    local images = rendered_svg_images(score_svg_dirs[engine], key, alt, "lm-score-svg")
+    if #images > 0 then
+      return pandoc.Div(images, pandoc.Attr(block_id, { "lm-score", "lm-score-epub" }))
+    end
+    return pandoc.RawBlock('html', string.format(
+      '<div class="lm-score lm-score-epub" id="%s"%s>\n<pre class="abc-source"><code>%s</code></pre>\n</div>',
+      html_escape(block_id), title ~= "" and string.format(' data-title="%s"', html_escape(title)) or "",
+      html_escape(block.text)))
+  end
+
+  -- HTML website: drawn by js/scores.js, with the source stored as for ABC
+  return pandoc.RawBlock('html', string.format(
+    '<div class="lm-score" id="%s" data-engine="%s"%s%s>\n' ..
+    '<div class="lm-score-render" role="group" aria-label="%s"></div>\n' ..
+    '<script type="text/x-%s">%s</script>\n' ..
+    '<details class="abc-source-toggle">\n' ..
+    '  <summary>View Source</summary>\n' ..
+    '  <pre class="abc-source"><code>%s</code></pre>\n' ..
+    '</details>\n' ..
+    '</div>',
+    html_escape(block_id), engine,
+    options ~= "" and string.format(' data-options="%s"', html_escape(options)) or "",
+    abc_player and " data-player" or "",
+    html_escape(alt), engine, (block.text:gsub("</", "<\\/")), html_escape(block.text)))
+end
+
+-- Process CodeBlock elements (music, Mermaid diagrams, chord diagrams)
 function CodeBlock(block)
   if block.classes:includes('abc') then
     return abc_block(block)
+  elseif block.classes:includes('jianpu') then
+    return score_block(block, "jianpu")
+  elseif block.classes:includes('abctab') then
+    return score_block(block, "abctab")
   elseif block.classes:includes('mermaid') then
     return mermaid_block(block)
   elseif block.classes:includes('chord') or block.classes:includes('chords') then

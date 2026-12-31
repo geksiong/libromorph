@@ -22,6 +22,8 @@
 - 🙈 **Collapsible Hints and Solutions**: `::: hint` and `::: solution` blocks render as collapsed `<details>` reveals in both HTML and EPUB, so readers can attempt an exercise before looking. They work inside list items, and accept a custom `title` and an `open` attribute.
 - 📐 **Mathematical Formulas**: LaTeX formulas (`$E = mc^2$` and `$$\dots$$`) rendered to standards-compliant **MathML** for EPUB 3, and interactive **MathJax 3** for web readers.
 - 🎵 **ABC Music Notation**: Fenced ` ```abc ` code blocks are rendered as sheet music with [abcjs](https://www.abcjs.net) in web readers (with a "View ABC Source" toggle), and pre-rendered to SVG images for EPUB with your choice of abcjs, abcm2ps or abc2svg. Web readers get a player bar below each score; EPUBs can link MIDI, MP3 or AAC files rendered with abc2midi and MuseScore, TiMidity++, FluidSynth or your own command.
+- 🔢 **Jianpu (Numbered Notation)**: Fenced ` ```jianpu ` blocks are drawn with [musojianpu](https://github.com/geksiong/musojianpu), including guqin 减字 and shakuhachi kana, with a player in the web reader and SVG images in EPUB.
+- 🪕 **Lute Tablature**: Fenced ` ```abctab ` blocks are drawn with [abctabjs](https://github.com/geksiong/abctabjs): French, Italian, Spanish and German tablature, alone or with music staves, with a player in the web reader and SVG images in EPUB.
 - 🔀 **Mermaid Diagrams**: Fenced ` ```mermaid ` code blocks are drawn with [Mermaid](https://mermaid.js.org) in web readers (following the light/dark color mode), and pre-rendered to SVG images for EPUB with mermaid.js or mermaid-cli.
 - 🎸 **Chord Diagrams**: Fenced ` ```chord ` code blocks draw fretboard chord diagrams (guitar, ukulele or any fretted instrument) as SVG, with fingerings and barres, with no extra dependencies.
 - 🥁 **Rhythm Grids**: Fenced ` ```rhythm-grid ` blocks turn column-aligned count/accent grids into box-notation tables (or a circular cycle with `.circle`), with group boundaries, a legend, and an automatic spoken description.
@@ -126,10 +128,12 @@ abc_audio:             # EPUB: MIDI/MP3/AAC files next to the EPUB, linked below
   formats: [midi, mp3] # any of midi, mp3, aac
   midi_renderer: auto  # auto | abc2midi | abcjs
   synth: auto          # MP3/AAC from MIDI: auto | musescore | timidity | fluidsynth | command
-abc_player: true       # HTML website: playback controls below each score
+abc_player: true       # HTML website: playback controls below each score (also jianpu and abctab)
 mermaid_renderer: auto # EPUB diagrams: auto | mermaid-js | mmdc | none
 fretboard_renderer: auto # EPUB fretboard.js: auto | fretboard-js | none
 fretdrom_renderer: auto  # EPUB Fretdrom: auto | fretdrom | none
+jianpu_renderer: auto    # EPUB jianpu: auto | musojianpu | none
+abctab_renderer: auto    # EPUB lute tablature: auto | abctabjs | none
 ```
 
 ### Chapters, Parts, Front Matter and Appendices
@@ -469,6 +473,62 @@ Use `fretdrom` with [Fretdrom's JSON5 notation](https://github.com/morganp/fretd
 ~~~
 
 The web reader bundles both JavaScript libraries, so its diagrams work offline. EPUB diagrams are SVG images: `fretboard` needs `playwright` plus Chrome/Chromium (`pip install 'libromorph[diagrams]'`), and `fretdrom` needs its CLI (`npm install -g fretdrom`). If a renderer is unavailable in `auto` mode, EPUB shows the block source. Set `fretboard_renderer` or `fretdrom_renderer` to an explicit engine to make a missing dependency a build error.
+
+### 12. Jianpu (Numbered Notation)
+
+A `jianpu` block holds a score in the [musojianpu syntax](https://github.com/geksiong/musojianpu/blob/main/docs/syntax.md):
+
+~~~markdown
+```jianpu
+T:Example
+K:G
+M:4/4
+| 3 3/5/ (6/1'/) 5 | 5 - - - |]
+```
+~~~
+
+Attributes on the block choose how it is drawn, for example ` ```{.jianpu view=jianzi-vertical} `:
+
+| Attribute | Values |
+|-----------|--------|
+| `view` | `jianpu` (default), `jianzi` (guqin 减字 alone, in rows), `jianzi-vertical` (in columns), `shakuhachi` (kana in columns) |
+| `school` | `kinko` or `tozan`: the signs used by the `shakuhachi` view |
+| `fingering` | `chinese` (default, 一二三) or `arabic` (123) |
+| `alt` | Accessible description (default: the score's title) |
+
+### 13. Lute Tablature
+
+An `abctab` block holds music in the abctab2ps format, as [abctabjs reads it](https://github.com/geksiong/abctabjs/blob/main/docs/notation.md). Use it for lute, baroque guitar and similar tablature, alone or below music staves. Ordinary `abc` blocks still go to abcjs.
+
+~~~markdown
+```abctab
+X:1
+T:Four bars for the lute
+M:4/4
+L:1/4
+Q:1/4=80
+K:frenchtab
+[a,bc,a1] ,c d a | [,da,c2] a2 | c/ d/ c1 a ,d | [,aa,c4] |]
+```
+~~~
+
+A block may hold several tunes. Add `line-breaks=source` (` ```{.abctab line-breaks=source} `) to keep the line breaks of the source, and `alt` for an accessible description.
+
+#### Output of jianpu and tablature
+
+The web reader draws both kinds in the browser, with play and restart buttons (unless `abc_player` is off) and a "View Source" toggle. Clicking a note moves playback there. The libraries are bundled, so this works offline; they are copied only into books that use them.
+
+For EPUB, scores become SVG images at build time. This needs `pip install 'libromorph[music]'` plus Chrome/Chromium, but no network. Without them, `auto` shows the source as text with a warning; set `jianpu_renderer: musojianpu` or `abctab_renderer: abctabjs` (or pass `--jianpu-renderer` / `--abctab-renderer`) to make that a build error. Problems that the libraries find in a score are printed as warnings during the EPUB build. `abc_audio` files are made for `abc` blocks only.
+
+---
+
+## Updating the Bundled Score Libraries
+
+To pick up changes in musojianpu or abctabjs, run `npm install` in their checkouts and rebuild the bundled copies from source:
+
+```bash
+uv run --no-project --with fonttools --with brotli python tools/vendor_scores.py ../musojianpu ../abctabjs
+```
 
 ---
 

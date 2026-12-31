@@ -12,6 +12,7 @@ from .builder import BookBuilder, BuildError
 from .server import run_preview_server
 from .abc_render import RENDERER_CHOICES as ABC_RENDERER_CHOICES
 from .mermaid_render import RENDERER_CHOICES as MERMAID_RENDERER_CHOICES
+from .score_render import ABCTAB_RENDERER_CHOICES, JIANPU_RENDERER_CHOICES
 from .abc_audio import SYNTH_CHOICES as ABC_SYNTH_CHOICES
 
 
@@ -60,6 +61,10 @@ def create_parser() -> argparse.ArgumentParser:
                               help="Render fretboard.js diagrams to SVG in EPUB")
     build_parser.add_argument("--fretdrom-renderer", choices=["auto", "fretdrom", "none"],
                               help="Render Fretdrom diagrams to SVG in EPUB")
+    build_parser.add_argument("--jianpu-renderer", choices=JIANPU_RENDERER_CHOICES,
+                              help="Render jianpu scores to SVG in EPUB (default: auto)")
+    build_parser.add_argument("--abctab-renderer", choices=ABCTAB_RENDERER_CHOICES,
+                              help="Render tablature scores to SVG in EPUB (default: auto)")
 
     # Command: init
     init_parser = subparsers.add_parser("init", help="Initialize a new book project or scaffold a demo book.")
@@ -187,6 +192,10 @@ def main():
             overrides["fretboard_renderer"] = args.fretboard_renderer
         if args.fretdrom_renderer:
             overrides["fretdrom_renderer"] = args.fretdrom_renderer
+        if args.jianpu_renderer:
+            overrides["jianpu_renderer"] = args.jianpu_renderer
+        if args.abctab_renderer:
+            overrides["abctab_renderer"] = args.abctab_renderer
 
         try:
             config = BookConfig.load(book_dir, overrides=overrides)

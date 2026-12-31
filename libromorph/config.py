@@ -98,6 +98,8 @@ class BookConfig:
     mermaid_renderer: str = "auto"
     fretboard_renderer: str = "auto"
     fretdrom_renderer: str = "auto"
+    jianpu_renderer: str = "auto"
+    abctab_renderer: str = "auto"
     abc_audio_formats: List[str] = field(default_factory=list)
     abc_midi_renderer: str = "auto"
     abc_synth: str = "auto"
@@ -208,6 +210,8 @@ class BookConfig:
         mermaid_renderer = str(data.get("mermaid_renderer", "auto")).lower()
         fretboard_renderer = str(data.get("fretboard_renderer", "auto")).lower()
         fretdrom_renderer = str(data.get("fretdrom_renderer", "auto")).lower()
+        jianpu_renderer = str(data.get("jianpu_renderer", "auto")).lower()
+        abctab_renderer = str(data.get("abctab_renderer", "auto")).lower()
 
         # ABC audio: `abc_audio: [midi, mp3]` or a mapping with formats and tool settings
         audio_conf = data.get("abc_audio", {})
@@ -399,6 +403,8 @@ class BookConfig:
             mermaid_renderer=mermaid_renderer,
             fretboard_renderer=fretboard_renderer,
             fretdrom_renderer=fretdrom_renderer,
+            jianpu_renderer=jianpu_renderer,
+            abctab_renderer=abctab_renderer,
             abc_audio_formats=abc_audio_formats,
             abc_midi_renderer=abc_midi_renderer,
             abc_synth=abc_synth,
